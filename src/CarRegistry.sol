@@ -1,14 +1,12 @@
-// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
 contract CarRegistry {
-    
     struct Car {
         uint256 id;
         address owner;
         string model;
-        uint256 pricePerDay;   // цена в wei
-        uint256 depositAmount; // залог в wei
+        uint256 pricePerDay;
+        uint256 depositAmount;
         bool isActive;
     }
 
@@ -23,7 +21,7 @@ contract CarRegistry {
 
         cars[nextCarId] = Car({
             id: nextCarId,
-            owner: msg.sender, // тот кто вызвал функцию, становится владельцем
+            owner: msg.sender,
             model: _model,
             pricePerDay: _pricePerDay,
             depositAmount: _depositAmount,
