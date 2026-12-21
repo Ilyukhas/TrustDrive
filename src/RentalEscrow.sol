@@ -8,7 +8,8 @@ contract RentalEscrow {
         Booked,
         Active,
         ReturnRequested,
-        Completed
+        Completed,
+        Cancelled
     }
 
     struct Rental {
@@ -28,6 +29,7 @@ contract RentalEscrow {
     mapping(address => uint256) public balances;
 
     event RentalBooked(uint256 indexed rentalId, uint256 indexed carId, address indexed renter);
+    event BookingCancelled(uint256 indexed rentalId);
     event RentalStarted(uint256 indexed rentalId);
     event ReturnRequested(uint256 indexed rentalId);
     event RentalCompleted(uint256 indexed rentalId);
@@ -49,6 +51,19 @@ contract RentalEscrow {
         rentals[rentalId] = Rental(carId, car.owner, msg.sender, daysCount, payment, car.depositAmount, Status.Booked);
         carBusy[carId] = true;
         emit RentalBooked(rentalId, carId, msg.sender);
+    }
+
+    function cancelBooking(uint256 rentalId) external {
+        Rental storage rental = rentals[rentalId];
+
+        require(rental.status == Status.Booked, "Invalid status");
+        require(msg.sender == rental.renter, "Only renter");
+
+        rental.status = Status.Cancelled;
+        carBusy[rental.carId] = false;
+        balances[rental.renter] += rental.payment + rental.deposit;
+
+        emit BookingCancelled(rentalId);
     }
 
     function confirmHandover(uint256 rentalId) external {

@@ -94,6 +94,61 @@ contract RentalEscrowTest is Test {
         assertEq(escrow.nextRentalId(), 2);
     }
 
+    function test_CancelBooking() public {
+        book();
+
+        vm.prank(renter);
+        escrow.cancelBooking(0);
+
+        (,,,,,, RentalEscrow.Status status) = escrow.rentals(0);
+        assertEq(uint256(status), uint256(RentalEscrow.Status.Cancelled));
+        assertFalse(escrow.carBusy(0));
+        assertEq(escrow.balances(renter), 5 ether);
+        assertEq(escrow.balances(owner), 0);
+
+        vm.prank(renter);
+        escrow.withdraw();
+
+        assertEq(renter.balance, 20 ether);
+        assertEq(escrow.balances(renter), 0);
+
+        book();
+        assertTrue(escrow.carBusy(0));
+        assertEq(escrow.nextRentalId(), 2);
+    }
+
+    function test_OnlyRenterCanCancel() public {
+        book();
+
+        vm.prank(owner);
+        vm.expectRevert("Only renter");
+        escrow.cancelBooking(0);
+    }
+
+    function test_CannotCancelAfterHandover() public {
+        book();
+
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+
+        vm.prank(renter);
+        vm.expectRevert("Invalid status");
+        escrow.cancelBooking(0);
+    }
+
+    function test_CannotCancelTwice() public {
+        book();
+
+        vm.startPrank(renter);
+        escrow.cancelBooking(0);
+
+        vm.expectRevert("Invalid status");
+        escrow.cancelBooking(0);
+        vm.stopPrank();
+
+        assertEq(escrow.balances(renter), 5 ether);
+    }
+
     function test_RejectInvalidBooking() public {
         vm.startPrank(renter);
         vm.expectRevert("Car not found or inactive");
