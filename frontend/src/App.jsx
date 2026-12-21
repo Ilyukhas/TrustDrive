@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { formatEther, parseEther } from 'ethers'
-import { bookingValue, createClient, errorMessage, getWriter, loadSnapshot, sameAddress } from './drive'
+import { useEffect, useState } from 'react'
+import { BrowserProvider, formatEther, parseEther } from 'ethers'
+import { bookingValue, createClient, getWriter, loadSnapshot, sameAddress } from './drive'
 import './App.css'
 
 const config = {
@@ -9,216 +9,362 @@ const config = {
   registry: import.meta.env.VITE_REGISTRY_ADDRESS || '',
   escrow: import.meta.env.VITE_ESCROW_ADDRESS || '',
 }
-const statuses = ['Нет', 'Забронировано', 'Выдано', 'Ожидает возврата', 'Завершено']
-const short = address => `${address.slice(0, 6)}…${address.slice(-4)}`
+
+const networkId = '0x' + BigInt(config.chainId).toString(16)
+
+let client
+try {
+  client = createClient(config)
+} catch {
+  client = null
+}
+
+const statuses = ['', '\u0417\u0430\u0431\u0440\u043e\u043d\u0438\u0440\u043e\u0432\u0430\u043d\u043e', '\u0412\u044b\u0434\u0430\u043d\u043e', '\u041e\u0436\u0438\u0434\u0430\u0435\u0442 \u0432\u043e\u0437\u0432\u0440\u0430\u0442\u0430', '\u0417\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u043e']
 
 function App() {
-  const setup = useMemo(() => {
-    try { return { client: createClient(config), error: '' } }
-    catch (error) { return { client: null, error: errorMessage(error) } }
-  }, [])
-  const [account, setAccount] = useState('')
+  const [account, setAccount] = useState(null)
   const [chainId, setChainId] = useState('')
-  const [snapshot, setSnapshot] = useState({ cars: [], rentals: [], balance: 0n })
+  const [result, setResult] = useState(null)
+  const [version, setVersion] = useState(0)
+  const [days, setDays] = useState({})
+  const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [pending, setPending] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [ready, setReady] = useState(false)
-  const [revision, setRevision] = useState(0)
-  const [days, setDays] = useState({})
-  const sequence = useRef(0)
-  const transactionLock = useRef(false)
-  const correctNetwork = chainId && BigInt(chainId) === BigInt(config.chainId)
-  const canWrite = Boolean(account && correctNetwork && ready && !pending && !loading)
 
-  const refresh = useCallback(async () => {
-    if (!setup.client) return
-    const request = ++sequence.current
-    setLoading(true)
-    try {
-      const next = await loadSnapshot(setup.client, account)
-      if (request === sequence.current) {
-        setSnapshot(next)
-        setReady(true)
-        setError('')
+  const correctNetwork = chainId === networkId
+  const loaded = result?.account === account && result.version === version
+  const loading = Boolean(client && !loaded)
+  const canWrite = Boolean(account && correctNetwork && loaded && result.data && !pending)
+  const cars = result?.data?.cars ?? []
+  const myData = result?.account === account ? result.data : null
+  const rentals = myData?.rentals ?? []
+  const balance = myData?.balance ?? 0n
+
+  const connectWallet = async () => {
+    if (window.ethereum) {
+      try {
+        const provider = new BrowserProvider(window.ethereum);
+        const accounts = await provider.send("eth_requestAccounts", []);
+        setAccount(accounts[0]);
+      } catch (error) {
+        console.error("Ошибка подключения:", error);
       }
-    } catch (failure) {
-      if (request === sequence.current) {
-        setReady(false)
-        setError(errorMessage(failure))
-      }
-    } finally {
-      if (request === sequence.current) setLoading(false)
+    } else {
+      alert("Установите расширение MetaMask!");
     }
-  }, [setup, account])
+  };
 
   useEffect(() => {
-    let active = true
-    const timer = setTimeout(() => { if (active) void refresh() }, 0)
-    const counter = sequence
-    return () => { active = false; clearTimeout(timer); counter.current++ }
-  }, [refresh, revision])
+    const wallet = window.ethereum
+    if (!wallet) return
 
-  useEffect(() => {
-    const ethereum = window.ethereum
-    if (!ethereum) return
     let active = true
-    const accountsChanged = accounts => { if (active) setAccount(accounts[0] || '') }
-    const chainChanged = value => { if (active) setChainId(value) }
-    const disconnected = () => { if (active) { setAccount(''); setChainId('') } }
-    ethereum.on?.('accountsChanged', accountsChanged)
-    ethereum.on?.('chainChanged', chainChanged)
-    ethereum.on?.('disconnect', disconnected)
-    Promise.all([
-      ethereum.request({ method: 'eth_accounts' }),
-      ethereum.request({ method: 'eth_chainId' }),
-    ]).then(([accounts, chain]) => { accountsChanged(accounts); chainChanged(chain) })
-      .catch(failure => { if (active) setError(errorMessage(failure)) })
+
+    function changeAccount(accounts) {
+      if (active) setAccount(accounts[0] ?? null)
+    }
+
+    function changeNetwork(id) {
+      if (active) setChainId(id)
+    }
+
+    function disconnect() {
+      changeAccount([])
+      changeNetwork('')
+    }
+
+    wallet.on?.('accountsChanged', changeAccount)
+    wallet.on?.('chainChanged', changeNetwork)
+    wallet.on?.('disconnect', disconnect)
+
+    wallet.request({ method: 'eth_accounts' }).then(changeAccount).catch(disconnect)
+    wallet.request({ method: 'eth_chainId' }).then(changeNetwork).catch(disconnect)
+
     return () => {
       active = false
-      ethereum.removeListener?.('accountsChanged', accountsChanged)
-      ethereum.removeListener?.('chainChanged', chainChanged)
-      ethereum.removeListener?.('disconnect', disconnected)
+      wallet.removeListener?.('accountsChanged', changeAccount)
+      wallet.removeListener?.('chainChanged', changeNetwork)
+      wallet.removeListener?.('disconnect', disconnect)
     }
   }, [])
 
-  async function connectWallet() {
-    if (!window.ethereum) { setError('Установите расширение MetaMask и обновите страницу.'); return }
-    try {
-      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' })
-      setAccount(accounts[0] || '')
-      setChainId(await window.ethereum.request({ method: 'eth_chainId' }))
-      setError('')
-    } catch (failure) { setError(errorMessage(failure)) }
+  useEffect(() => {
+    if (!client) return
+
+    let ignore = false
+
+    loadSnapshot(client, account)
+      .then(data => {
+        if (!ignore) setResult({ account, version, data })
+      })
+      .catch(() => {
+        if (!ignore) setResult({ account, version, data: null })
+      })
+
+    return () => {
+      ignore = true
+    }
+  }, [account, version])
+
+  function refresh() {
+    setError('')
+    setVersion(value => value + 1)
   }
 
   async function switchNetwork() {
-    const chain = `0x${BigInt(config.chainId).toString(16)}`
+    const wallet = window.ethereum
+    setError('')
+
     try {
-      try { await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: chain }] }) }
-      catch (failure) {
+      const params = [{ chainId: networkId }]
+
+      try {
+        await wallet.request({ method: 'wallet_switchEthereumChain', params })
+      } catch (failure) {
         if (failure.code !== 4902) throw failure
-        await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{
-          chainId: chain, chainName: 'TrustDrive Local', rpcUrls: [config.rpcUrl],
-          nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-        }] })
+
+        await wallet.request({
+          method: 'wallet_addEthereumChain',
+          params: [{
+            chainId: networkId,
+            chainName: 'TrustDrive \u2014 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0430\u044f \u0441\u0435\u0442\u044c',
+            rpcUrls: [config.rpcUrl],
+            nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+          }],
+        })
+
+        await wallet.request({ method: 'wallet_switchEthereumChain', params })
       }
-      setChainId(await window.ethereum.request({ method: 'eth_chainId' }))
-      setError('')
-    } catch (failure) { setError(errorMessage(failure)) }
+
+      setChainId(await wallet.request({ method: 'eth_chainId' }))
+    } catch {
+      setError('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u0441\u0435\u0442\u044c.')
+    }
   }
 
-  async function transact(action) {
-    if (transactionLock.current || !canWrite) return false
-    transactionLock.current = true
+  async function send(action) {
+    if (!canWrite) return false
+
     setPending(true)
     setError('')
-    setNotice('Подтвердите транзакцию в кошельке.')
+    setNotice('\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u043e\u043f\u0435\u0440\u0430\u0446\u0438\u044e \u0432 \u043a\u043e\u0448\u0435\u043b\u044c\u043a\u0435.')
+
     try {
-      const writer = await getWriter(setup.client, window.ethereum, account)
+      const writer = await getWriter(client, window.ethereum, account)
       const tx = await action(writer)
-      setNotice(`Ожидается подтверждение: ${tx.hash}`)
+
+      setNotice('\u0416\u0434\u0451\u043c \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0438\u044f \u0441\u0435\u0442\u0438.')
       await tx.wait()
-      setNotice('Транзакция подтверждена.')
-      setReady(false)
-      setRevision(value => value + 1)
+
+      setNotice('\u041e\u043f\u0435\u0440\u0430\u0446\u0438\u044f \u0432\u044b\u043f\u043e\u043b\u043d\u0435\u043d\u0430.')
+      refresh()
       return true
     } catch (failure) {
       setNotice('')
-      setError(errorMessage(failure))
+      if (failure.code === 4001 || failure.code === 'ACTION_REJECTED') {
+        setError('\u041e\u043f\u0435\u0440\u0430\u0446\u0438\u044f \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u0430.')
+      } else {
+        setError('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u044c \u043e\u043f\u0435\u0440\u0430\u0446\u0438\u044e.')
+      }
       return false
     } finally {
-      transactionLock.current = false
       setPending(false)
     }
   }
 
-  async function listCar(event) {
+  async function addCar(event) {
     event.preventDefault()
-    const form = event.currentTarget
-    const data = new FormData(form)
-    try {
-      const model = data.get('model').trim()
-      const price = parseEther(data.get('price'))
-      const deposit = parseEther(data.get('deposit'))
-      if (!model || price <= 0n || deposit <= 0n) throw new Error('Укажите модель, положительную цену и залог.')
-      if (await transact(writer => writer.registry.listCar(model, price, deposit))) form.reset()
-    } catch (failure) { setError(errorMessage(failure)) }
-  }
 
-  async function book(car) {
+    const form = event.currentTarget
+    const fields = new FormData(form)
+    const model = fields.get('model').trim()
+
+    let price
+    let deposit
+
     try {
-      const duration = days[String(car.id)] ?? '1'
-      const value = bookingValue(car, duration)
-      await transact(writer => writer.escrow.bookCar(car.id, BigInt(duration), { value }))
-    } catch (failure) { setError(errorMessage(failure)) }
+      price = parseEther(fields.get('price').trim().replace(',', '.'))
+      deposit = parseEther(fields.get('deposit').trim().replace(',', '.'))
+
+      if (!model || price <= 0n || deposit <= 0n) throw new Error()
+    } catch {
+      setNotice('')
+      setError('\u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043c\u043e\u0434\u0435\u043b\u044c, \u0446\u0435\u043d\u0443 \u0438 \u0437\u0430\u043b\u043e\u0433.')
+      return
+    }
+
+    const added = await send(({ registry }) => registry.listCar(model, price, deposit))
+    if (added) form.reset()
   }
 
   return (
     <div className="App">
       <header>
-        <div><p className="eyebrow">Локальная P2P-аренда</p><h1>TrustDrive</h1></div>
-        <div className="wallet">
-          {account ? <span className="wallet-info" title={account}>{short(account)}</span> :
-            <button onClick={connectWallet} disabled={pending}>Подключить кошелёк</button>}
-          {account && !correctNetwork && <button onClick={switchNetwork} disabled={pending}>Переключить сеть</button>}
-        </div>
+        <h1>TrustDrive</h1>
+
+        {!account ? (
+          <button onClick={connectWallet} className="connect-btn">
+            Подключить кошелек
+          </button>
+        ) : (
+          <div className="wallet-info">
+            <span>Кошелек: {account.slice(0, 6)}...{account.slice(-4)}</span>
+          </div>
+        )}
+
+        {account && !correctNetwork && (
+          <button onClick={switchNetwork} disabled={pending}>
+            {'\u041f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u0441\u0435\u0442\u044c'}
+          </button>
+        )}
       </header>
+
       <main>
-        <p>Оплата и залог хранятся в смарт-контракте до подтверждения возврата. Все суммы указаны в ETH.</p>
-        <p className="muted">Учебная локальная сеть. Отмена, споры и завершение по таймауту пока не поддерживаются.</p>
-        {(setup.error || error) && <div role="alert" className="message error">{setup.error || error}</div>}
-        {notice && <div role="status" className="message">{notice}</div>}
-        {account && !correctNetwork && <p role="alert">Для операций выберите сеть {config.chainId} в MetaMask.</p>}
+        {!client && (
+          <p className="message error" role="alert">
+            {'\u0420\u0430\u0437\u0432\u0435\u0440\u043d\u0438\u0442\u0435 \u043a\u043e\u043d\u0442\u0440\u0430\u043a\u0442\u044b \u0438 \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u0435 npm run configure.'}
+          </p>
+        )}
+        {loaded && !result.data && (
+          <p className="message error" role="alert">
+            {'\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0434\u0430\u043d\u043d\u044b\u0435. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 Anvil \u0438 \u0430\u0434\u0440\u0435\u0441\u0430 \u043a\u043e\u043d\u0442\u0440\u0430\u043a\u0442\u043e\u0432.'}
+          </p>
+        )}
+        {error && <p className="message error" role="alert">{error}</p>}
+        {notice && <p className="message" role="status">{notice}</p>}
+
         <section>
-          <div className="section-heading"><h2>Каталог автомобилей</h2><button className="secondary" onClick={refresh} disabled={!setup.client || loading || pending}>{loading ? 'Загрузка…' : 'Обновить'}</button></div>
-          {ready && snapshot.cars.length === 0 && <p>Пока нет автомобилей. Добавьте первый в форме ниже.</p>}
+          <div className="section-heading">
+            <h2>{'\u041a\u0430\u0442\u0430\u043b\u043e\u0433 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u0435\u0439'}</h2>
+            <button onClick={refresh} disabled={!client || loading || pending}>
+              {loading ? '\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430\u2026' : '\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c'}
+            </button>
+          </div>
+
+          {loaded && result.data && cars.length === 0 && (
+            <p>{'\u041f\u043e\u043a\u0430 \u043d\u0435\u0442 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u0435\u0439.'}</p>
+          )}
+
           <div className="catalog">
-            {snapshot.cars.map(car => {
-              const duration = days[String(car.id)] ?? '1'
+            {cars.map(car => {
+              const id = String(car.id)
+              const duration = days[id] ?? '1'
               const validDays = /^[1-9]\d*$/.test(duration)
-              return <article className="card" key={String(car.id)}>
-                <span className="badge">{car.busy ? 'Занят' : 'Доступен'}</span>
-                <h3>{car.model}</h3>
-                <p className="muted">Автомобиль #{String(car.id)} · {sameAddress(car.owner, account) ? 'Ваш автомобиль' : short(car.owner)}</p>
-                <p><strong>{formatEther(car.price)} ETH / день</strong></p>
-                <p>Залог: {formatEther(car.deposit)} ETH</p>
-                <label>Количество дней<input type="number" min="1" step="1" value={duration} onChange={event => setDays({ ...days, [String(car.id)]: event.target.value })} disabled={pending} /></label>
-                <p>Всего с залогом: {validDays ? formatEther(bookingValue(car, duration)) : '—'} ETH</p>
-                <button disabled={!canWrite || car.busy || sameAddress(car.owner, account) || !validDays} onClick={() => book(car)}>Забронировать</button>
-              </article>
+              const total = validDays ? bookingValue(car, duration) : null
+              const ownCar = sameAddress(car.owner, account)
+
+              return (
+                <article key={id} className="card">
+                  <h3>{car.model}</h3>
+                  <p>{car.busy ? '\u0417\u0430\u043d\u044f\u0442' : '\u0414\u043e\u0441\u0442\u0443\u043f\u0435\u043d'}</p>
+                  {ownCar && <p>{'\u0412\u0430\u0448 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044c'}</p>}
+                  <p>{formatEther(car.price)}{' ETH \u0432 \u0434\u0435\u043d\u044c'}</p>
+                  <p>{'\u0417\u0430\u043b\u043e\u0433: '}{formatEther(car.deposit)} ETH</p>
+
+                  <label>
+                    {'\u041a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e \u0434\u043d\u0435\u0439'}
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={duration}
+                      disabled={pending}
+                      onChange={event => setDays({ ...days, [id]: event.target.value })}
+                    />
+                  </label>
+
+                  {total !== null && (
+                    <p>{'\u0412\u0441\u0435\u0433\u043e \u0441 \u0437\u0430\u043b\u043e\u0433\u043e\u043c: '}{formatEther(total)} ETH</p>
+                  )}
+
+                  <button
+                    disabled={!canWrite || car.busy || ownCar || !validDays}
+                    onClick={() => send(({ escrow }) => escrow.bookCar(car.id, BigInt(duration), { value: total }))}
+                  >
+                    {'\u0417\u0430\u0431\u0440\u043e\u043d\u0438\u0440\u043e\u0432\u0430\u0442\u044c'}
+                  </button>
+                </article>
+              )
             })}
           </div>
         </section>
+
         <section>
-          <h2>Добавить автомобиль</h2>
-          <form onSubmit={listCar} className="listing-form">
-            <label>Модель<input name="model" required maxLength="120" placeholder="Toyota Camry" disabled={!canWrite} /></label>
-            <label>Цена за день, ETH<input name="price" inputMode="decimal" required placeholder="0.01" disabled={!canWrite} /></label>
-            <label>Залог, ETH<input name="deposit" inputMode="decimal" required placeholder="0.1" disabled={!canWrite} /></label>
-            <button disabled={!canWrite}>Опубликовать</button>
+          <h2>{'\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044c'}</h2>
+
+          <form className="listing-form" onSubmit={addCar}>
+            <label>
+              {'\u041c\u043e\u0434\u0435\u043b\u044c'}
+              <input name="model" maxLength={120} required disabled={!canWrite} />
+            </label>
+
+            <label>
+              {'\u0426\u0435\u043d\u0430 \u0437\u0430 \u0434\u0435\u043d\u044c, ETH'}
+              <input name="price" inputMode="decimal" required disabled={!canWrite} />
+            </label>
+
+            <label>
+              {'\u0417\u0430\u043b\u043e\u0433, ETH'}
+              <input name="deposit" inputMode="decimal" required disabled={!canWrite} />
+            </label>
+
+            <button disabled={!canWrite}>
+              {'\u041e\u043f\u0443\u0431\u043b\u0438\u043a\u043e\u0432\u0430\u0442\u044c'}
+            </button>
           </form>
-          {!account && <p className="muted">Подключите кошелёк, чтобы публиковать автомобили и оформлять аренду.</p>}
         </section>
-        {account && <section>
-          <h2>Мои аренды</h2>
-          {ready && snapshot.rentals.length === 0 && <p>У этого аккаунта пока нет аренд.</p>}
-          <div className="catalog">{snapshot.rentals.filter(rental => sameAddress(rental.owner, account) || sameAddress(rental.renter, account)).map(rental => {
-            const owner = sameAddress(rental.owner, account)
-            return <article className="card" key={String(rental.id)}>
-              <span className="badge">{statuses[rental.status]}</span>
-              <h3>Аренда #{String(rental.id)} · авто #{String(rental.carId)}</h3>
-              <p>{owner ? 'Вы владелец' : 'Вы арендатор'} · {String(rental.days)} дн.</p>
-              <p>Оплата: {formatEther(rental.payment)} ETH</p>
-              <p>Залог: {formatEther(rental.deposit)} ETH</p>
-              {owner && rental.status === 1 && <button disabled={!canWrite} onClick={() => transact(writer => writer.escrow.confirmHandover(rental.id))}>Подтвердить выдачу</button>}
-              {!owner && rental.status === 2 && <button disabled={!canWrite} onClick={() => transact(writer => writer.escrow.requestReturn(rental.id))}>Заявить возврат</button>}
-              {owner && rental.status === 3 && <button disabled={!canWrite} onClick={() => transact(writer => writer.escrow.confirmReturn(rental.id))}>Подтвердить возврат</button>}
-            </article>
-          })}</div>
-          <div className="withdraw"><p>Доступно к выводу: <strong>{formatEther(snapshot.balance)} ETH</strong></p><button disabled={!canWrite || snapshot.balance === 0n} onClick={() => transact(writer => writer.escrow.withdraw())}>Вывести средства</button></div>
-        </section>}
+
+        {account && (
+          <section>
+            <h2>{'\u041c\u043e\u0438 \u0430\u0440\u0435\u043d\u0434\u044b'}</h2>
+
+            {loaded && result.data && rentals.length === 0 && (
+              <p>{'\u041f\u043e\u043a\u0430 \u043d\u0435\u0442 \u0430\u0440\u0435\u043d\u0434.'}</p>
+            )}
+
+            <div className="catalog">
+              {rentals.map(rental => {
+                const owner = sameAddress(rental.owner, account)
+
+                return (
+                  <article className="card" key={String(rental.id)}>
+                    <h3>{'\u0410\u0440\u0435\u043d\u0434\u0430 #'}{String(rental.id)}{' \u00b7 \u0430\u0432\u0442\u043e #'}{String(rental.carId)}</h3>
+                    <p>{statuses[rental.status]}</p>
+                    <p>{owner ? '\u0412\u044b \u0432\u043b\u0430\u0434\u0435\u043b\u0435\u0446' : '\u0412\u044b \u0430\u0440\u0435\u043d\u0434\u0430\u0442\u043e\u0440'}</p>
+                    <p>{'\u0421\u0440\u043e\u043a: '}{String(rental.days)}{' \u0434\u043d.'}</p>
+                    <p>{'\u041e\u043f\u043b\u0430\u0442\u0430: '}{formatEther(rental.payment)} ETH</p>
+                    <p>{'\u0417\u0430\u043b\u043e\u0433: '}{formatEther(rental.deposit)} ETH</p>
+
+                    {owner && rental.status === 1 && (
+                      <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.confirmHandover(rental.id))}>
+                        {'\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044c \u0432\u044b\u0434\u0430\u0447\u0443'}
+                      </button>
+                    )}
+
+                    {!owner && rental.status === 2 && (
+                      <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.requestReturn(rental.id))}>
+                        {'\u0417\u0430\u043f\u0440\u043e\u0441\u0438\u0442\u044c \u0432\u043e\u0437\u0432\u0440\u0430\u0442'}
+                      </button>
+                    )}
+
+                    {owner && rental.status === 3 && (
+                      <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.confirmReturn(rental.id))}>
+                        {'\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044c \u0432\u043e\u0437\u0432\u0440\u0430\u0442'}
+                      </button>
+                    )}
+                  </article>
+                )
+              })}
+            </div>
+
+            <div className="withdraw">
+              <p>{'\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u043a \u0432\u044b\u0432\u043e\u0434\u0443: '}{formatEther(balance)} ETH</p>
+              <button disabled={!canWrite || balance === 0n} onClick={() => send(({ escrow }) => escrow.withdraw())}>
+                {'\u0412\u044b\u0432\u0435\u0441\u0442\u0438 \u0441\u0440\u0435\u0434\u0441\u0442\u0432\u0430'}
+              </button>
+            </div>
+          </section>
+        )}
       </main>
     </div>
   )
