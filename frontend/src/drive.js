@@ -5,6 +5,7 @@ export const registryAbi = [
   'function getCar(uint256) view returns (tuple(uint256 id,address owner,string model,uint256 pricePerDay,uint256 depositAmount,bool isActive))',
   'function cars(uint256) view returns (uint256 id,address owner,string model,uint256 pricePerDay,uint256 depositAmount,bool isActive)',
   'function listCar(string,uint256,uint256)',
+  'function deactivateCar(uint256)',
 ]
 
 export const escrowAbi = [
@@ -13,11 +14,21 @@ export const escrowAbi = [
   'function carBusy(uint256) view returns (bool)',
   'function balances(address) view returns (uint256)',
   'function rentals(uint256) view returns (uint256 carId,address owner,address renter,uint256 daysCount,uint256 payment,uint256 deposit,uint8 status)',
+  'function returnRequestedAt(uint256) view returns (uint256)',
   'function bookCar(uint256,uint256) payable returns (uint256)',
+  'function cancelBooking(uint256)',
   'function confirmHandover(uint256)',
   'function requestReturn(uint256)',
+  'function claimReturnTimeout(uint256)',
   'function confirmReturn(uint256)',
+  'function openDispute(uint256)',
+  'function resolveDispute(uint256,uint256)',
   'function withdraw()',
+]
+
+export const disputeResolverAbi = [
+  'function escrow() view returns (address)',
+  'function resolveDispute(uint256,uint256)',
 ]
 
 export const sameAddress = (a, b) => Boolean(a && b && a.toLowerCase() === b.toLowerCase())
@@ -32,11 +43,15 @@ export function createClient(config) {
     throw new Error('Сначала разверните контракты и выполните npm run configure в папке frontend.')
   }
   const provider = new JsonRpcProvider(config.rpcUrl, undefined, { cacheTimeout: -1 })
+  const disputeResolver = isAddress(config.disputeResolver || '')
+      ? new Contract(config.disputeResolver, disputeResolverAbi, provider)
+      : null
   return {
     config,
     provider,
     registry: new Contract(config.registry, registryAbi, provider),
     escrow: new Contract(config.escrow, escrowAbi, provider),
+    disputeResolver,
   }
 }
 
@@ -48,18 +63,45 @@ export async function loadSnapshot(client, account) {
   if (codes.some(code => code === '0x')) throw new Error('Контракты не найдены. После перезапуска Anvil повторите развёртывание и npm run configure.')
   if (!sameAddress(await escrow.registry(), config.registry)) throw new Error('RentalEscrow связан с другим реестром автомобилей.')
   const [carCount, rentalCount, balance] = await Promise.all([
-    registry.nextCarId(), escrow.nextRentalId(), account ? escrow.balances(account) : 0n,
+    registry.nextCarId(),
+    escrow.nextRentalId(),
+    account ? escrow.balances(account) : 0n,
   ])
   const cars = []
   for (let id = 0n; id < carCount; id++) {
     const [car, busy] = await Promise.all([registry.cars(id), escrow.carBusy(id)])
-    if (car.isActive) cars.push({ id, owner: car.owner, model: car.model, price: car.pricePerDay, deposit: car.depositAmount, busy })
+    if (car.isActive) {
+      cars.push({
+        id,
+        owner: car.owner,
+        model: car.model,
+        price: car.pricePerDay,
+        deposit: car.depositAmount,
+        busy,
+      })
+    }
   }
   const rentals = []
   for (let id = 0n; id < rentalCount; id++) {
     const rental = await escrow.rentals(id)
     if (sameAddress(rental.owner, account) || sameAddress(rental.renter, account)) {
-      rentals.push({ id, carId: rental.carId, owner: rental.owner, renter: rental.renter, days: rental.daysCount, payment: rental.payment, deposit: rental.deposit, status: Number(rental.status) })
+      let returnRequestedAt
+      try {
+        returnRequestedAt = await escrow.returnRequestedAt(id)
+      } catch {
+        returnRequestedAt = 0n
+      }
+      rentals.push({
+        id,
+        carId: rental.carId,
+        owner: rental.owner,
+        renter: rental.renter,
+        days: rental.daysCount,
+        payment: rental.payment,
+        deposit: rental.deposit,
+        status: Number(rental.status),
+        returnRequestedAt,
+      })
     }
   }
   return { cars, rentals, balance }
@@ -72,10 +114,19 @@ export async function getWriter(client, ethereum, account) {
   const accounts = await ethereum.request({ method: 'eth_accounts' })
   if (!sameAddress(accounts[0], account)) throw new Error('Аккаунт изменился. Повторите действие с текущим аккаунтом.')
   const signer = await new BrowserProvider(ethereum).getSigner(account)
-  return { registry: client.registry.connect(signer), escrow: client.escrow.connect(signer) }
+  const writer = {
+    registry: client.registry.connect(signer),
+    escrow: client.escrow.connect(signer),
+  }
+  if (client.disputeResolver) writer.disputeResolver = client.disputeResolver.connect(signer)
+  return writer
 }
 
 export function bookingValue(car, days) {
   if (!/^[1-9]\d*$/.test(String(days))) throw new Error('Укажите целое положительное число дней.')
   return car.price * BigInt(days) + car.deposit
+}
+
+export function timeoutDeadline(returnRequestedAt) {
+  return BigInt(returnRequestedAt) + 24n * 60n * 60n
 }

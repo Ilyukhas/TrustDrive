@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bookingValue, createClient, errorMessage, getWriter, sameAddress } from '../src/drive.js'
+import { bookingValue, createClient, errorMessage, getWriter, sameAddress, timeoutDeadline } from '../src/drive.js'
 
 test('payment uses integer wei and rejects invalid duration', () => {
   const car = { price: 10000000000000001n, deposit: 20000000000000003n }
@@ -11,6 +11,11 @@ test('payment uses integer wei and rejects invalid duration', () => {
 test('account comparison ignores case and excludes missing accounts', () => {
   assert.equal(sameAddress('0xAbC', '0xabc'), true)
   assert.equal(sameAddress('', ''), false)
+})
+
+test('timeout deadline adds 24 hours', () => {
+  assert.equal(timeoutDeadline(0n), 86400n)
+  assert.equal(timeoutDeadline(1000n), 87400n)
 })
 
 test('missing deployment has an actionable error', () => {

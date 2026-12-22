@@ -182,8 +182,11 @@ contract RentalEscrowTest is Test {
         (,,,,,, RentalEscrow.Status status) = escrow.rentals(0);
         assertEq(uint256(status), uint256(RentalEscrow.Status.Completed));
         assertFalse(escrow.carBusy(0));
-        assertEq(escrow.balances(renter), 5 ether);
-        assertEq(escrow.balances(owner), 0);
+        assertEq(escrow.balances(owner), 2 ether);
+        assertEq(escrow.balances(renter), 3 ether);
+
+        vm.prank(owner);
+        escrow.withdraw();
 
         vm.startPrank(renter);
         vm.expectRevert("Invalid status");
@@ -191,7 +194,8 @@ contract RentalEscrowTest is Test {
         escrow.withdraw();
         vm.stopPrank();
 
-        assertEq(renter.balance, 20 ether);
+        assertEq(owner.balance, 2 ether);
+        assertEq(renter.balance, 18 ether);
         assertEq(address(escrow).balance, 0);
     }
 
@@ -206,7 +210,8 @@ contract RentalEscrowTest is Test {
 
         vm.prank(renter);
         escrow.claimReturnTimeout(0);
-        assertEq(escrow.balances(renter), 5 ether);
+        assertEq(escrow.balances(owner), 2 ether);
+        assertEq(escrow.balances(renter), 3 ether);
     }
 
     function test_CannotClaimTimeoutWithoutReturnRequest() public {

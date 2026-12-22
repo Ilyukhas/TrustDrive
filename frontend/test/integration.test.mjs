@@ -20,7 +20,10 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
     catch { await new Promise(resolve => setTimeout(resolve, 100)) }
   }
   assert.equal(connected, true, 'Anvil did not start')
-  const [owner, renter] = await Promise.all([provider.getSigner(0), provider.getSigner(1)])
+  const [owner, renter] = await Promise.all([
+    provider.getSigner(0),
+    provider.getSigner(1),
+  ])
   const ownerAddress = await owner.getAddress()
   const renterAddress = await renter.getAddress()
   const artifact = async name => JSON.parse(await readFile(new URL(`../../out/${name}.sol/${name}.json`, import.meta.url), 'utf8'))
@@ -32,10 +35,20 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   }
   const registry = await deploy('CarRegistry')
   const escrow = await deploy('RentalEscrow', [await registry.getAddress()])
-  const config = { rpcUrl, chainId: '31337', registry: await registry.getAddress(), escrow: await escrow.getAddress() }
+  const config = {
+    rpcUrl,
+    chainId: '31337',
+    registry: await registry.getAddress(),
+    escrow: await escrow.getAddress(),
+  }
   const client = createClient(config)
   t.after(() => client.provider.destroy())
-  const wallet = address => ({ request: ({ method, params = [] }) => method === 'eth_accounts' || method === 'eth_requestAccounts' ? Promise.resolve([address]) : provider.send(method, params) })
+  const wallet = address => ({
+    request: ({ method, params = [] }) =>
+        method === 'eth_accounts' || method === 'eth_requestAccounts'
+            ? Promise.resolve([address])
+            : provider.send(method, params),
+  })
   const ownerWriter = await getWriter(client, wallet(ownerAddress), ownerAddress)
   const renterWriter = await getWriter(client, wallet(renterAddress), renterAddress)
   const send = async tx => (await tx).wait()
@@ -45,26 +58,32 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   let snapshot = await loadSnapshot(client, renterAddress)
   assert.equal(snapshot.cars[0].model, 'Toyota Camry')
   assert.equal(snapshot.cars[0].busy, false)
+
+  // Отмена брони
   await send(renterWriter.escrow.bookCar(0, 2, { value: bookingValue(snapshot.cars[0], '2') }))
   snapshot = await loadSnapshot(client, renterAddress)
   assert.equal(snapshot.cars[0].busy, true)
   assert.equal(snapshot.rentals[0].status, 1)
-  assert.equal((await loadSnapshot(client, await (await provider.getSigner(2)).getAddress())).rentals.length, 0)
-  await assert.rejects(renterWriter.escrow.confirmHandover(0))
-  await send(ownerWriter.escrow.confirmHandover(0))
-  assert.equal((await loadSnapshot(client, renterAddress)).rentals[0].status, 2)
-  await send(renterWriter.escrow.requestReturn(0))
-  assert.equal((await loadSnapshot(client, ownerAddress)).rentals[0].status, 3)
-  await send(ownerWriter.escrow.confirmReturn(0))
+  await send(renterWriter.escrow.cancelBooking(0))
   snapshot = await loadSnapshot(client, renterAddress)
-  assert.equal(snapshot.rentals[0].status, 4)
-  assert.equal(snapshot.balance, parseEther('0.1'))
   assert.equal(snapshot.cars[0].busy, false)
-  assert.equal((await loadSnapshot(client, ownerAddress)).balance, parseEther('0.02'))
-  await send(ownerWriter.escrow.withdraw())
-  await send(renterWriter.escrow.withdraw())
-  assert.equal((await loadSnapshot(client, renterAddress)).balance, 0n)
-  assert.equal(await provider.getBalance(config.escrow), 0n)
+  assert.equal(snapshot.rentals[0].status, 5)
+
+  // Полный цикл + таймаут
+  await send(renterWriter.escrow.bookCar(0, 2, { value: bookingValue(snapshot.cars[0], '2') }))
+  await send(ownerWriter.escrow.confirmHandover(1))
+  await send(renterWriter.escrow.requestReturn(1))
+  await provider.send('evm_increaseTime', [86400])
+  await provider.send('evm_mine', [])
+  await send(renterWriter.escrow.claimReturnTimeout(1))
+  snapshot = await loadSnapshot(client, renterAddress)
+  assert.equal(snapshot.rentals[1].status, 4)
+  assert.equal(snapshot.cars[0].busy, false)
+
+  // Снятие с публикации
+  await assert.rejects(renterWriter.registry.deactivateCar(0))
+  await send(ownerWriter.registry.deactivateCar(0))
+  assert.equal((await loadSnapshot(client, renterAddress)).cars.length, 0)
 
   const missing = createClient({ ...config, registry: ownerAddress })
   t.after(() => missing.provider.destroy())

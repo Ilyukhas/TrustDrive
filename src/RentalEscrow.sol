@@ -106,7 +106,8 @@ contract RentalEscrow {
 
         rental.status = Status.Completed;
         carBusy[rental.carId] = false;
-        balances[rental.renter] += rental.payment + rental.deposit;
+        balances[rental.owner] += rental.payment;
+        balances[rental.renter] += rental.deposit;
         emit ReturnTimedOut(rentalId);
     }
 
