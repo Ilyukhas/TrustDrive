@@ -222,7 +222,7 @@ contract RentalEscrowTest is Test {
 
     function test_RejectInvalidBooking() public {
         vm.startPrank(renter);
-        vm.expectRevert("Car not found or inactive");
+        vm.expectRevert(unicode"Автомобиль не найден или снят с публикации");
         escrow.bookCar(99, 2);
         vm.expectRevert("Invalid duration");
         escrow.bookCar(0, 0);

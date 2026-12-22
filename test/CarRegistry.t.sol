@@ -28,18 +28,46 @@ contract CarRegistryTest is Test {
 
     function test_RevertWhen_PriceIsZero() public {
         vm.prank(owner);
-        vm.expectRevert("Price must be > 0");
+        vm.expectRevert(unicode"Цена должна быть больше нуля");
         registry.listCar("Toyota Camry", 0, 2 ether);
     }
 
     function test_RevertWhen_DepositIsZero() public {
         vm.prank(owner);
-        vm.expectRevert("Deposit must be > 0");
+        vm.expectRevert(unicode"Залог должен быть больше нуля");
         registry.listCar("Toyota Camry", 1 ether, 0);
     }
 
     function test_RevertWhen_CarNotActive() public {
-        vm.expectRevert("Car not found or inactive");
+        vm.expectRevert(unicode"Автомобиль не найден или снят с публикации");
         registry.getCar(99);
+    }
+
+    function test_DeactivateCar() public {
+        vm.startPrank(owner);
+        registry.listCar("Toyota Camry", 1 ether, 2 ether);
+        registry.deactivateCar(0);
+        vm.stopPrank();
+
+        vm.expectRevert(unicode"Автомобиль не найден или снят с публикации");
+        registry.getCar(0);
+    }
+
+    function test_RevertWhen_DeactivateByStranger() public {
+        vm.prank(owner);
+        registry.listCar("Toyota Camry", 1 ether, 2 ether);
+
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert(unicode"Вы не владелец автомобиля");
+        registry.deactivateCar(0);
+    }
+
+    function test_RevertWhen_DeactivateTwice() public {
+        vm.startPrank(owner);
+        registry.listCar("Toyota Camry", 1 ether, 2 ether);
+        registry.deactivateCar(0);
+        vm.expectRevert(unicode"Автомобиль не найден или снят с публикации");
+        registry.deactivateCar(0);
+        vm.stopPrank();
     }
 }

@@ -3,6 +3,7 @@ import { BrowserProvider, Contract, JsonRpcProvider, isAddress } from 'ethers'
 export const registryAbi = [
   'function nextCarId() view returns (uint256)',
   'function getCar(uint256) view returns (tuple(uint256 id,address owner,string model,uint256 pricePerDay,uint256 depositAmount,bool isActive))',
+  'function cars(uint256) view returns (uint256 id,address owner,string model,uint256 pricePerDay,uint256 depositAmount,bool isActive)',
   'function listCar(string,uint256,uint256)',
 ]
 
@@ -51,8 +52,8 @@ export async function loadSnapshot(client, account) {
   ])
   const cars = []
   for (let id = 0n; id < carCount; id++) {
-    const [car, busy] = await Promise.all([registry.getCar(id), escrow.carBusy(id)])
-    cars.push({ id, owner: car.owner, model: car.model, price: car.pricePerDay, deposit: car.depositAmount, busy })
+    const [car, busy] = await Promise.all([registry.cars(id), escrow.carBusy(id)])
+    if (car.isActive) cars.push({ id, owner: car.owner, model: car.model, price: car.pricePerDay, deposit: car.depositAmount, busy })
   }
   const rentals = []
   for (let id = 0n; id < rentalCount; id++) {
