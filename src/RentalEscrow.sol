@@ -23,15 +23,18 @@ contract RentalEscrow {
     }
 
     CarRegistry public immutable registry;
+    uint256 private constant RETURN_TIMEOUT = 24 hours;
     uint256 public nextRentalId;
     mapping(uint256 => Rental) public rentals;
     mapping(uint256 => bool) public carBusy;
     mapping(address => uint256) public balances;
+    mapping(uint256 => uint256) public returnRequestedAt;
 
     event RentalBooked(uint256 indexed rentalId, uint256 indexed carId, address indexed renter);
     event BookingCancelled(uint256 indexed rentalId);
     event RentalStarted(uint256 indexed rentalId);
     event ReturnRequested(uint256 indexed rentalId);
+    event ReturnTimedOut(uint256 indexed rentalId);
     event RentalCompleted(uint256 indexed rentalId);
     event Withdrawn(address indexed account, uint256 amount);
 
@@ -79,6 +82,7 @@ contract RentalEscrow {
         require(rental.status == Status.Active, "Invalid status");
         require(msg.sender == rental.renter, "Only renter");
         rental.status = Status.ReturnRequested;
+        returnRequestedAt[rentalId] = block.timestamp;
         emit ReturnRequested(rentalId);
     }
 
@@ -86,11 +90,24 @@ contract RentalEscrow {
         Rental storage rental = rentals[rentalId];
         require(rental.status == Status.ReturnRequested, "Invalid status");
         require(msg.sender == rental.owner, "Only owner");
+        require(block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT, "Return deadline passed");
         rental.status = Status.Completed;
         carBusy[rental.carId] = false;
         balances[rental.owner] += rental.payment;
         balances[rental.renter] += rental.deposit;
         emit RentalCompleted(rentalId);
+    }
+
+    function claimReturnTimeout(uint256 rentalId) external {
+        Rental storage rental = rentals[rentalId];
+        require(rental.status == Status.ReturnRequested, "Invalid status");
+        require(msg.sender == rental.renter, "Only renter");
+        require(block.timestamp >= returnRequestedAt[rentalId] + RETURN_TIMEOUT, "Return deadline not reached");
+
+        rental.status = Status.Completed;
+        carBusy[rental.carId] = false;
+        balances[rental.renter] += rental.payment + rental.deposit;
+        emit ReturnTimedOut(rentalId);
     }
 
     function withdraw() external {

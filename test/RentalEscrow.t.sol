@@ -44,12 +44,16 @@ contract RentalEscrowTest is Test {
         escrow.bookCar{value: 5 ether}(0, 2);
     }
 
-    function complete() internal {
+    function requestCarReturn() internal {
         book();
         vm.prank(owner);
         escrow.confirmHandover(0);
         vm.prank(renter);
         escrow.requestReturn(0);
+    }
+
+    function complete() internal {
+        requestCarReturn();
         vm.prank(owner);
         escrow.confirmReturn(0);
     }
@@ -147,6 +151,73 @@ contract RentalEscrowTest is Test {
         vm.stopPrank();
 
         assertEq(escrow.balances(renter), 5 ether);
+    }
+
+    function test_CannotClaimTimeoutBeforeDeadline() public {
+        vm.warp(2 days);
+        requestCarReturn();
+        vm.warp(3 days - 1 seconds);
+
+        vm.prank(renter);
+        vm.expectRevert("Return deadline not reached");
+        escrow.claimReturnTimeout(0);
+
+        assertTrue(escrow.carBusy(0));
+        assertEq(escrow.balances(renter), 0);
+    }
+
+    function test_ClaimTimeoutAtDeadline() public {
+        vm.warp(2 days);
+        requestCarReturn();
+        assertEq(escrow.returnRequestedAt(0), 2 days);
+        vm.warp(3 days);
+
+        vm.prank(owner);
+        vm.expectRevert("Return deadline passed");
+        escrow.confirmReturn(0);
+
+        vm.prank(renter);
+        escrow.claimReturnTimeout(0);
+
+        (,,,,,, RentalEscrow.Status status) = escrow.rentals(0);
+        assertEq(uint256(status), uint256(RentalEscrow.Status.Completed));
+        assertFalse(escrow.carBusy(0));
+        assertEq(escrow.balances(renter), 5 ether);
+        assertEq(escrow.balances(owner), 0);
+
+        vm.startPrank(renter);
+        vm.expectRevert("Invalid status");
+        escrow.claimReturnTimeout(0);
+        escrow.withdraw();
+        vm.stopPrank();
+
+        assertEq(renter.balance, 20 ether);
+        assertEq(address(escrow).balance, 0);
+    }
+
+    function test_OnlyRenterCanClaimTimeout() public {
+        vm.warp(2 days);
+        requestCarReturn();
+        vm.warp(3 days + 1 seconds);
+
+        vm.prank(stranger);
+        vm.expectRevert("Only renter");
+        escrow.claimReturnTimeout(0);
+
+        vm.prank(renter);
+        escrow.claimReturnTimeout(0);
+        assertEq(escrow.balances(renter), 5 ether);
+    }
+
+    function test_CannotClaimTimeoutWithoutReturnRequest() public {
+        book();
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.warp(3 days);
+
+        vm.prank(renter);
+        vm.expectRevert("Invalid status");
+        escrow.claimReturnTimeout(0);
     }
 
     function test_RejectInvalidBooking() public {
