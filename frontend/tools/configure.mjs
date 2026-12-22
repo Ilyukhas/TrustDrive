@@ -9,7 +9,19 @@ const deployment = JSON.parse(await readFile(file, 'utf8'))
 const address = name => deployment.transactions.find(tx => tx.transactionType === 'CREATE' && tx.contractName === name)?.contractAddress
 const registry = address('CarRegistry')
 const escrow = address('RentalEscrow')
+const disputeResolver = address('DisputeResolver') || ''
+
 if (!registry || !escrow) throw new Error('В файле развёртывания отсутствуют адреса контрактов.')
 const target = new URL('../.env.local', import.meta.url)
-await writeFile(target, `VITE_RPC_URL=${rpcUrl}\nVITE_CHAIN_ID=${chainId}\nVITE_REGISTRY_ADDRESS=${registry}\nVITE_ESCROW_ADDRESS=${escrow}\n`)
+await writeFile(
+    target,
+    [
+        `VITE_RPC_URL=${rpcUrl}`,
+        `VITE_CHAIN_ID=${chainId}`,
+        `VITE_REGISTRY_ADDRESS=${registry}`,
+        `VITE_ESCROW_ADDRESS=${escrow}`,
+        `VITE_DISPUTE_RESOLVER_ADDRESS=${disputeResolver}`,
+        '',
+    ].join('\n'),
+)
 console.log(`Настройки сохранены: ${fileURLToPath(target)}`)
