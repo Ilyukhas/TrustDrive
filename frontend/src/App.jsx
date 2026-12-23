@@ -133,6 +133,16 @@ function App() {
     setVersion(value => value + 1)
   }
 
+  useEffect(() => {
+    if (!client) return
+    const filter = {
+      address: [config.registry, config.escrow, config.disputeResolver].filter(Boolean),
+    }
+    const onChange = () => setVersion(value => value + 1)
+    client.provider.on(filter, onChange)
+    return () => { client.provider.off(filter, onChange) }
+  }, [])
+
   async function switchNetwork() {
     const wallet = window.ethereum
     setError('')
@@ -275,9 +285,7 @@ function App() {
           <section>
             <div className="section-heading">
               <h2>Каталог автомобилей</h2>
-              <button onClick={refresh} disabled={!client || loading || pending}>
-                {loading ? 'Загрузка…' : 'Обновить'}
-              </button>
+              {loading && <span className="muted">Загрузка…</span>}
             </div>
 
             {loaded && result.data && cars.length === 0 && (
