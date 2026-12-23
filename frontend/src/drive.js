@@ -28,6 +28,7 @@ export const escrowAbi = [
 
 export const disputeResolverAbi = [
   'function escrow() view returns (address)',
+  'function arbiter() view returns (address)',
   'function resolveDispute(uint256,uint256)',
 ]
 
@@ -82,8 +83,11 @@ export async function loadSnapshot(client, account) {
     }
   }
   const rentals = []
+  const disputes = []
+  const isArbiter = account && client.disputeResolver && sameAddress(account, await client.disputeResolver.arbiter())
   for (let id = 0n; id < rentalCount; id++) {
     const rental = await escrow.rentals(id)
+    if (isArbiter && rental.status === 6n) disputes.push({ id, carId: rental.carId, payment: rental.payment, deposit: rental.deposit })
     if (sameAddress(rental.owner, account) || sameAddress(rental.renter, account)) {
       let returnRequestedAt
       try {
@@ -104,7 +108,7 @@ export async function loadSnapshot(client, account) {
       })
     }
   }
-  return { cars, rentals, balance }
+  return { cars, rentals, balance, disputes }
 }
 
 export async function getWriter(client, ethereum, account) {

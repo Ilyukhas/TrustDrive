@@ -33,7 +33,6 @@ const statuses = [
 const STATUS_BOOKED = 1
 const STATUS_ACTIVE = 2
 const STATUS_RETURN_REQUESTED = 3
-const STATUS_DISPUTED = 6
 
 function App() {
   const [account, setAccount] = useState(null)
@@ -221,11 +220,12 @@ function App() {
   }
 
   async function resolveDispute(rentalId) {
-    const bps = BigInt(shares[String(rentalId)] ?? '10000')
-    if (bps < 0n || bps > 10000n) {
+    const value = shares[String(rentalId)] ?? '10000'
+    if (!/^\d+$/.test(value) || BigInt(value) > 10000n) {
       setError('Доля арендатора должна быть от 0 до 10000 bps.')
       return
     }
+    const bps = BigInt(value)
     await send(async writer => {
       if (writer.disputeResolver) {
         return writer.disputeResolver.resolveDispute(rentalId, bps)
@@ -234,7 +234,7 @@ function App() {
     })
   }
 
-  const disputed = rentals.filter(rental => rental.status === STATUS_DISPUTED)
+  const disputed = myData?.disputes ?? []
 
   return (
       <div className="App">

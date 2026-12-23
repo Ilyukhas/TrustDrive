@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 import {Test} from "forge-std/Test.sol";
 import {CarRegistry} from "../src/CarRegistry.sol";
 import {RentalEscrow} from "../src/RentalEscrow.sol";
+import {DisputeResolver} from "../src/DisputeResolver.sol";
 
 contract RejectingRenter {
     RentalEscrow public escrow;
@@ -25,6 +26,8 @@ contract RejectingRenter {
 }
 
 contract RentalEscrowTest is Test {
+    address arbiter = makeAddr("arbiter");
+    DisputeResolver resolver;
     CarRegistry registry;
     RentalEscrow escrow;
     address owner = makeAddr("owner");
@@ -34,6 +37,8 @@ contract RentalEscrowTest is Test {
     function setUp() public {
         registry = new CarRegistry();
         escrow = new RentalEscrow(registry);
+        resolver = new DisputeResolver(escrow, arbiter);
+        escrow.setDisputeResolver(resolver);
         vm.prank(owner);
         registry.listCar("Toyota", 1 ether, 3 ether);
         vm.deal(renter, 20 ether);
@@ -56,6 +61,85 @@ contract RentalEscrowTest is Test {
         requestCarReturn();
         vm.prank(owner);
         escrow.confirmReturn(0);
+    }
+
+    function test_DisputeLocksRentalUntilArbiterResolves() public {
+        requestCarReturn();
+        vm.prank(owner);
+        escrow.openDispute(0);
+        assertTrue(escrow.carBusy(0));
+        vm.prank(owner);
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
+        escrow.confirmReturn(0);
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(renter);
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
+        escrow.claimReturnTimeout(0);
+
+        vm.startPrank(arbiter);
+        vm.expectRevert();
+        resolver.resolveDispute(0, 10001);
+        resolver.resolveDispute(0, 2500);
+        vm.expectRevert(unicode"Нет открытого спора");
+        resolver.resolveDispute(0, 2500);
+        vm.stopPrank();
+        assertEq(escrow.balances(owner), 4.25 ether);
+        assertEq(escrow.balances(renter), 0.75 ether);
+        assertFalse(escrow.carBusy(0));
+        (,,,,,, RentalEscrow.Status status) = escrow.rentals(0);
+        assertEq(uint256(status), uint256(RentalEscrow.Status.Completed));
+    }
+
+    function test_DisputePermissions() public {
+        book();
+        vm.prank(stranger);
+        vm.expectRevert();
+        escrow.openDispute(0);
+        vm.prank(renter);
+        escrow.openDispute(0);
+        vm.prank(owner);
+        vm.expectRevert();
+        resolver.resolveDispute(0, 0);
+        vm.prank(renter);
+        vm.expectRevert();
+        escrow.resolveDispute(0, 10000);
+        vm.expectRevert();
+        escrow.setDisputeResolver(resolver);
+        vm.prank(stranger);
+        vm.expectRevert();
+        escrow.setDisputeResolver(resolver);
+    }
+
+    function test_DisputeBeforeHandoverRefundsPayment() public {
+        book();
+        vm.prank(renter);
+        escrow.openDispute(0);
+        vm.prank(arbiter);
+        resolver.resolveDispute(0, 0);
+        assertEq(escrow.balances(renter), 2 ether);
+        assertEq(escrow.balances(owner), 3 ether);
+    }
+
+    function test_DisputeWhileActive() public {
+        book();
+        vm.prank(owner);
+        vm.expectEmit(true, true, true, false, address(escrow));
+        emit RentalEscrow.AccessGranted(0, 0, renter);
+        escrow.confirmHandover(0);
+        vm.prank(owner);
+        escrow.openDispute(0);
+        vm.prank(arbiter);
+        resolver.resolveDispute(0, 10000);
+        assertEq(escrow.balances(renter), 3 ether);
+        assertEq(escrow.balances(owner), 2 ether);
+    }
+
+    function test_DisputeWindowEndsAtTimeout() public {
+        requestCarReturn();
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(owner);
+        vm.expectRevert(unicode"Срок открытия спора истёк");
+        escrow.openDispute(0);
     }
 
     function test_FullCycle() public {
@@ -125,7 +209,7 @@ contract RentalEscrowTest is Test {
         book();
 
         vm.prank(owner);
-        vm.expectRevert("Only renter");
+        vm.expectRevert();
         escrow.cancelBooking(0);
     }
 
@@ -136,7 +220,7 @@ contract RentalEscrowTest is Test {
         escrow.confirmHandover(0);
 
         vm.prank(renter);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.cancelBooking(0);
     }
 
@@ -146,7 +230,7 @@ contract RentalEscrowTest is Test {
         vm.startPrank(renter);
         escrow.cancelBooking(0);
 
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.cancelBooking(0);
         vm.stopPrank();
 
@@ -159,7 +243,7 @@ contract RentalEscrowTest is Test {
         vm.warp(3 days - 1 seconds);
 
         vm.prank(renter);
-        vm.expectRevert("Return deadline not reached");
+        vm.expectRevert(unicode"С момента запроса возврата ещё не прошло 24 часа");
         escrow.claimReturnTimeout(0);
 
         assertTrue(escrow.carBusy(0));
@@ -173,7 +257,7 @@ contract RentalEscrowTest is Test {
         vm.warp(3 days);
 
         vm.prank(owner);
-        vm.expectRevert("Return deadline passed");
+        vm.expectRevert(unicode"Срок подтверждения возврата истёк");
         escrow.confirmReturn(0);
 
         vm.prank(renter);
@@ -189,7 +273,7 @@ contract RentalEscrowTest is Test {
         escrow.withdraw();
 
         vm.startPrank(renter);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.claimReturnTimeout(0);
         escrow.withdraw();
         vm.stopPrank();
@@ -205,7 +289,7 @@ contract RentalEscrowTest is Test {
         vm.warp(3 days + 1 seconds);
 
         vm.prank(stranger);
-        vm.expectRevert("Only renter");
+        vm.expectRevert();
         escrow.claimReturnTimeout(0);
 
         vm.prank(renter);
@@ -221,7 +305,7 @@ contract RentalEscrowTest is Test {
         vm.warp(3 days);
 
         vm.prank(renter);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.claimReturnTimeout(0);
     }
 
@@ -229,70 +313,70 @@ contract RentalEscrowTest is Test {
         vm.startPrank(renter);
         vm.expectRevert(unicode"Автомобиль не найден или снят с публикации");
         escrow.bookCar(99, 2);
-        vm.expectRevert("Invalid duration");
+        vm.expectRevert();
         escrow.bookCar(0, 0);
-        vm.expectRevert("Incorrect payment");
+        vm.expectRevert();
         escrow.bookCar{value: 4 ether}(0, 2);
-        vm.expectRevert("Incorrect payment");
+        vm.expectRevert();
         escrow.bookCar{value: 6 ether}(0, 2);
         vm.stopPrank();
         vm.prank(owner);
-        vm.expectRevert("Owner cannot rent");
+        vm.expectRevert();
         escrow.bookCar(0, 2);
         book();
         vm.prank(renter);
-        vm.expectRevert("Car busy");
+        vm.expectRevert(unicode"Автомобиль уже занят");
         escrow.bookCar{value: 5 ether}(0, 2);
     }
 
     function test_RejectUnauthorizedActions() public {
         book();
         vm.startPrank(stranger);
-        vm.expectRevert("Only owner");
+        vm.expectRevert();
         escrow.confirmHandover(0);
         vm.stopPrank();
         vm.prank(owner);
         escrow.confirmHandover(0);
         vm.prank(stranger);
-        vm.expectRevert("Only renter");
+        vm.expectRevert();
         escrow.requestReturn(0);
         vm.prank(renter);
         escrow.requestReturn(0);
         vm.prank(stranger);
-        vm.expectRevert("Only owner");
+        vm.expectRevert();
         escrow.confirmReturn(0);
     }
 
     function test_RejectInvalidTransitions() public {
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.confirmHandover(99);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.requestReturn(99);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.confirmReturn(99);
         book();
         vm.prank(renter);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.requestReturn(0);
         vm.prank(owner);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.confirmReturn(0);
     }
 
     function test_RejectRepeatedCompletionAndWithdrawal() public {
         complete();
         vm.prank(owner);
-        vm.expectRevert("Invalid status");
+        vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
         escrow.confirmReturn(0);
         vm.startPrank(renter);
         escrow.withdraw();
-        vm.expectRevert("Nothing to withdraw");
+        vm.expectRevert();
         escrow.withdraw();
         vm.stopPrank();
     }
 
     function test_RejectZeroRegistry() public {
-        vm.expectRevert("Invalid registry");
+        vm.expectRevert();
         new RentalEscrow(CarRegistry(address(0)));
     }
 
@@ -305,7 +389,7 @@ contract RentalEscrowTest is Test {
         rejecting.requestReturn();
         vm.prank(owner);
         escrow.confirmReturn(0);
-        vm.expectRevert("Transfer failed");
+        vm.expectRevert(unicode"Не удалось перевести средства");
         rejecting.withdraw();
         assertEq(escrow.balances(address(rejecting)), 3 ether);
     }

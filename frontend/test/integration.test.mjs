@@ -35,11 +35,15 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   }
   const registry = await deploy('CarRegistry')
   const escrow = await deploy('RentalEscrow', [await registry.getAddress()])
+  const arbiterAddress = await (await provider.getSigner(2)).getAddress()
+  const resolver = await deploy('DisputeResolver', [await escrow.getAddress(), arbiterAddress])
+  await (await escrow.setDisputeResolver(await resolver.getAddress())).wait()
   const config = {
     rpcUrl,
     chainId: '31337',
     registry: await registry.getAddress(),
     escrow: await escrow.getAddress(),
+    disputeResolver: await resolver.getAddress(),
   }
   const client = createClient(config)
   t.after(() => client.provider.destroy())
@@ -79,6 +83,19 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   snapshot = await loadSnapshot(client, renterAddress)
   assert.equal(snapshot.rentals[1].status, 4)
   assert.equal(snapshot.cars[0].busy, false)
+
+  await send(renterWriter.escrow.bookCar(0, 2, { value: bookingValue(snapshot.cars[0], '2') }))
+  await send(ownerWriter.escrow.confirmHandover(2))
+  await send(renterWriter.escrow.openDispute(2))
+  const arbiterView = await loadSnapshot(client, arbiterAddress)
+  assert.equal(arbiterView.rentals.length, 0)
+  assert.deepEqual(arbiterView.disputes.map(rental => rental.id), [2n])
+  assert.deepEqual((await loadSnapshot(client, renterAddress)).disputes, [])
+  const arbiterWriter = await getWriter(client, wallet(arbiterAddress), arbiterAddress)
+  await send(arbiterWriter.disputeResolver.resolveDispute(2, 2500))
+  assert.deepEqual((await loadSnapshot(client, arbiterAddress)).disputes, [])
+  assert.equal((await loadSnapshot(client, renterAddress)).balance, parseEther('0.245'))
+  assert.equal((await loadSnapshot(client, ownerAddress)).balance, parseEther('0.115'))
 
   // Снятие с публикации
   await assert.rejects(renterWriter.registry.deactivateCar(0))

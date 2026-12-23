@@ -1,15 +1,17 @@
 pragma solidity ^0.8.20;
 
 import {CarRegistry} from "./CarRegistry.sol";
+import {DisputeResolver, IRentalEscrow} from "./DisputeResolver.sol";
 
-contract RentalEscrow {
+contract RentalEscrow is IRentalEscrow {
     enum Status {
         None,
         Booked,
         Active,
         ReturnRequested,
         Completed,
-        Cancelled
+        Cancelled,
+        Disputed
     }
 
     struct Rental {
@@ -23,6 +25,9 @@ contract RentalEscrow {
     }
 
     CarRegistry public immutable registry;
+    address private immutable deployer;
+    DisputeResolver public disputeResolver;
+    mapping(uint256 => bool) private disputedBeforeHandover;
     uint256 private constant RETURN_TIMEOUT = 24 hours;
     uint256 public nextRentalId;
     mapping(uint256 => Rental) public rentals;
@@ -33,23 +38,34 @@ contract RentalEscrow {
     event RentalBooked(uint256 indexed rentalId, uint256 indexed carId, address indexed renter);
     event BookingCancelled(uint256 indexed rentalId);
     event RentalStarted(uint256 indexed rentalId);
+    event AccessGranted(uint256 indexed rentalId, uint256 indexed carId, address indexed renter);
+    event DisputeOpened(uint256 indexed rentalId, address indexed openedBy);
+    event DisputeResolved(uint256 indexed rentalId, uint256 renterDeposit, uint256 ownerDeposit);
     event ReturnRequested(uint256 indexed rentalId);
     event ReturnTimedOut(uint256 indexed rentalId);
     event RentalCompleted(uint256 indexed rentalId);
     event Withdrawn(address indexed account, uint256 amount);
 
     constructor(CarRegistry registry_) {
-        require(address(registry_) != address(0), "Invalid registry");
+        require(address(registry_) != address(0));
         registry = registry_;
+        deployer = msg.sender;
+    }
+
+    function setDisputeResolver(DisputeResolver resolver) external {
+        require(msg.sender == deployer);
+        require(address(disputeResolver) == address(0));
+        require(address(resolver.escrow()) == address(this));
+        disputeResolver = resolver;
     }
 
     function bookCar(uint256 carId, uint256 daysCount) external payable returns (uint256 rentalId) {
         CarRegistry.Car memory car = registry.getCar(carId);
-        require(daysCount > 0, "Invalid duration");
-        require(msg.sender != car.owner, "Owner cannot rent");
-        require(!carBusy[carId], "Car busy");
+        require(daysCount > 0);
+        require(msg.sender != car.owner);
+        require(!carBusy[carId], unicode"Автомобиль уже занят");
         uint256 payment = car.pricePerDay * daysCount;
-        require(msg.value == payment + car.depositAmount, "Incorrect payment");
+        require(msg.value == payment + car.depositAmount);
         rentalId = nextRentalId++;
         rentals[rentalId] = Rental(carId, car.owner, msg.sender, daysCount, payment, car.depositAmount, Status.Booked);
         carBusy[carId] = true;
@@ -59,8 +75,11 @@ contract RentalEscrow {
     function cancelBooking(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
 
-        require(rental.status == Status.Booked, "Invalid status");
-        require(msg.sender == rental.renter, "Only renter");
+        require(
+            rental.status == Status.Booked,
+            unicode"Действие недоступно в текущем статусе аренды"
+        );
+        require(msg.sender == rental.renter);
 
         rental.status = Status.Cancelled;
         carBusy[rental.carId] = false;
@@ -71,16 +90,23 @@ contract RentalEscrow {
 
     function confirmHandover(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
-        require(rental.status == Status.Booked, "Invalid status");
-        require(msg.sender == rental.owner, "Only owner");
+        require(
+            rental.status == Status.Booked,
+            unicode"Действие недоступно в текущем статусе аренды"
+        );
+        require(msg.sender == rental.owner);
         rental.status = Status.Active;
         emit RentalStarted(rentalId);
+        emit AccessGranted(rentalId, rental.carId, rental.renter);
     }
 
     function requestReturn(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
-        require(rental.status == Status.Active, "Invalid status");
-        require(msg.sender == rental.renter, "Only renter");
+        require(
+            rental.status == Status.Active,
+            unicode"Действие недоступно в текущем статусе аренды"
+        );
+        require(msg.sender == rental.renter);
         rental.status = Status.ReturnRequested;
         returnRequestedAt[rentalId] = block.timestamp;
         emit ReturnRequested(rentalId);
@@ -88,9 +114,15 @@ contract RentalEscrow {
 
     function confirmReturn(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
-        require(rental.status == Status.ReturnRequested, "Invalid status");
-        require(msg.sender == rental.owner, "Only owner");
-        require(block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT, "Return deadline passed");
+        require(
+            rental.status == Status.ReturnRequested,
+            unicode"Действие недоступно в текущем статусе аренды"
+        );
+        require(msg.sender == rental.owner);
+        require(
+            block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT,
+            unicode"Срок подтверждения возврата истёк"
+        );
         rental.status = Status.Completed;
         carBusy[rental.carId] = false;
         balances[rental.owner] += rental.payment;
@@ -100,9 +132,15 @@ contract RentalEscrow {
 
     function claimReturnTimeout(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
-        require(rental.status == Status.ReturnRequested, "Invalid status");
-        require(msg.sender == rental.renter, "Only renter");
-        require(block.timestamp >= returnRequestedAt[rentalId] + RETURN_TIMEOUT, "Return deadline not reached");
+        require(
+            rental.status == Status.ReturnRequested,
+            unicode"Действие недоступно в текущем статусе аренды"
+        );
+        require(msg.sender == rental.renter);
+        require(
+            block.timestamp >= returnRequestedAt[rentalId] + RETURN_TIMEOUT,
+            unicode"С момента запроса возврата ещё не прошло 24 часа"
+        );
 
         rental.status = Status.Completed;
         carBusy[rental.carId] = false;
@@ -111,12 +149,58 @@ contract RentalEscrow {
         emit ReturnTimedOut(rentalId);
     }
 
+    function openDispute(uint256 rentalId) external {
+        Rental storage rental = rentals[rentalId];
+        require(msg.sender == rental.owner || msg.sender == rental.renter);
+        require(
+            address(disputeResolver) != address(0),
+            unicode"Контракт арбитра ещё не назначен"
+        );
+        address arbiter = disputeResolver.arbiter();
+        require(
+            arbiter != rental.owner && arbiter != rental.renter,
+            unicode"Арбитр участвует в этой аренде"
+        );
+        Status status = rental.status;
+        require(
+            status == Status.Booked || status == Status.Active || status == Status.ReturnRequested,
+            unicode"В этом статусе нельзя открыть спор"
+        );
+        if (status == Status.ReturnRequested) {
+            require(
+                block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT,
+                unicode"Срок открытия спора истёк"
+            );
+        }
+        disputedBeforeHandover[rentalId] = status == Status.Booked;
+        rental.status = Status.Disputed;
+        emit DisputeOpened(rentalId, msg.sender);
+    }
+
+    function resolveDispute(uint256 rentalId, uint256 renterBps) external override {
+        require(msg.sender == address(disputeResolver));
+        Rental storage rental = rentals[rentalId];
+        require(rental.status == Status.Disputed, unicode"Нет открытого спора");
+        require(renterBps <= 10000);
+
+        uint256 renterDeposit = (rental.deposit / 10000) * renterBps + (rental.deposit % 10000) * renterBps / 10000;
+        uint256 ownerDeposit = rental.deposit - renterDeposit;
+        rental.status = Status.Completed;
+        carBusy[rental.carId] = false;
+        balances[rental.renter] += renterDeposit;
+        balances[rental.owner] += ownerDeposit;
+        address payee = disputedBeforeHandover[rentalId] ? rental.renter : rental.owner;
+        balances[payee] += rental.payment;
+        emit DisputeResolved(rentalId, renterDeposit, ownerDeposit);
+        emit RentalCompleted(rentalId);
+    }
+
     function withdraw() external {
         uint256 amount = balances[msg.sender];
-        require(amount > 0, "Nothing to withdraw");
+        require(amount > 0);
         balances[msg.sender] = 0;
         (bool success,) = payable(msg.sender).call{value: amount}("");
-        require(success, "Transfer failed");
+        require(success, unicode"Не удалось перевести средства");
         emit Withdrawn(msg.sender, amount);
     }
 }
