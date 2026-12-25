@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import test from 'node:test'
 import { ContractFactory, JsonRpcProvider, parseEther } from 'ethers'
-import { bookingValue, createClient, getWriter, loadSnapshot } from '../src/drive.js'
+import { bookingValue, createClient, getWriter, loadDisputeCard, loadDisputeIds, loadDisputeQueue, loadSnapshot } from '../src/drive.js'
 
 test('client performs rental lifecycle against real Foundry contracts in Anvil', { timeout: 90000 }, async t => {
   const port = process.env.TEST_ANVIL_PORT || '18547'
@@ -226,6 +226,63 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   const beforeTimelyReturn = (await loadSnapshot(client, renterAddress)).balance
   await send(renterWriter.escrow.claimReturnTimeout(timelyId))
   assert.equal((await loadSnapshot(client, renterAddress)).balance, beforeTimelyReturn + extended.deposit)
+
+  // Второе развёртывание с актами и карточкой спора
+  const registry2 = await deploy('CarRegistry')
+  const escrow2 = await deploy('RentalEscrow', [await registry2.getAddress()])
+  const resolver2 = await deploy('DisputeResolver', [await escrow2.getAddress(), arbiterAddress])
+  await (await escrow2.setDisputeResolver(await resolver2.getAddress())).wait()
+  const condition = await deploy('VehicleCondition', [await escrow2.getAddress()])
+  await (await escrow2.setVehicleCondition(await condition.getAddress())).wait()
+  const view = await deploy('DisputeView', [await escrow2.getAddress()])
+  const full = createClient({
+    ...config,
+    registry: await registry2.getAddress(),
+    escrow: await escrow2.getAddress(),
+    disputeResolver: await resolver2.getAddress(),
+    vehicleCondition: await condition.getAddress(),
+    disputeView: await view.getAddress(),
+  })
+  t.after(() => full.provider.destroy())
+  await loadSnapshot(full, renterAddress)
+  const ownerFull = await getWriter(full, wallet(ownerAddress), ownerAddress)
+  const renterFull = await getWriter(full, wallet(renterAddress), renterAddress)
+  await send(ownerFull.registry.listCarWithDetails('Camry', parseEther('0.01'), parseEther('0.1'), details))
+  const car = (await loadSnapshot(full, renterAddress)).cars[0]
+  await send(renterFull.escrow.bookCar(0, 1, { value: bookingValue(car, '1') }))
+  await send(ownerFull.vehicleCondition.recordCondition(0, 0, 1000, 80, 'Царапина', details.photos))
+  await assert.rejects(renterFull.escrow.confirmReceipt(0))
+  await send(renterFull.vehicleCondition.confirmCondition(0, 0))
+  await send(ownerFull.escrow.confirmHandover(0))
+  await send(renterFull.escrow.confirmReceipt(0))
+  await send(renterFull.escrow.requestReturn(0))
+  await provider.send('evm_increaseTime', [86400])
+  await provider.send('evm_mine', [])
+  await assert.rejects(renterFull.escrow.claimReturnTimeout(0))
+  await send(renterFull.escrow.openDisputeWithEvidence(0, {
+    description: 'Нет акта возврата', evidenceURI: '', requestedRefund: 0, requestedCompensation: 0,
+  }, 3, [{ uri: details.photos[0], description: 'Салон' }]))
+  assert.deepEqual(await loadDisputeIds(full.disputeResolver, 1), [0n])
+  await send(ownerFull.disputeResolver.submitResponseWithEvidence(0, 'Ответ', [{ uri: details.photos[1], description: 'Кузов' }]))
+  const [ready] = await loadDisputeQueue(full, 2)
+  assert.equal(ready.category, 3)
+  assert.equal(ready.claimEvidence[0].description, 'Салон')
+  assert.equal(ready.responseEvidence[0].uri, details.photos[1])
+  assert.equal(ready.handoverReport.mileage, 1000n)
+  const preview = await full.disputeResolver.previewDecision(0, 0, parseEther('0.02'))
+  assert.equal(preview.renterTotal, parseEther('0.08'))
+  assert.equal(preview.ownerTotal, parseEther('0.03'))
+  const arbiterFull = await getWriter(full, wallet(arbiterAddress), arbiterAddress)
+  await send(arbiterFull.disputeResolver.resolveDisputeWithAmounts(0, 0, parseEther('0.02'), 'Обоснование'))
+  const resolved = await loadDisputeCard(full, 0)
+  assert.equal(resolved.decidedBy, arbiterAddress)
+  assert.equal(resolved.vehicleReturned, false)
+  snapshot = await loadSnapshot(full, ownerAddress)
+  assert.equal(snapshot.cars[0].busy, true)
+  await send(ownerFull.escrow.markCarReturned(0))
+  snapshot = await loadSnapshot(full, ownerAddress)
+  assert.equal(snapshot.cars[0].busy, false)
+  assert.equal(snapshot.rentals[0].vehicleReturned, true)
 
   const missing = createClient({ ...config, registry: ownerAddress })
   t.after(() => missing.provider.destroy())

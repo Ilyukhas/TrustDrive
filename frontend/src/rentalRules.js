@@ -1,5 +1,7 @@
 import { sameAddress, timeoutDeadline } from './drive.js'
 
+export const isAgreed = report => Boolean(report?.ownerConfirmed && report?.renterConfirmed)
+
 export function rentalActions(rental, account, now) {
   const owner = sameAddress(rental.owner, account)
   const renter = sameAddress(rental.renter, account)
@@ -11,18 +13,23 @@ export function rentalActions(rental, account, now) {
   const returnDeadline = timeoutDeadline(rental.returnRequestedAt)
   const returnExpired = returning && now >= returnDeadline
   const dispute = rental.dispute
+  const needsReport = rental.requiresCondition === true
+  const handoverReady = !needsReport || isAgreed(rental.handoverReport)
+  const returnReady = !needsReport || isAgreed(rental.returnReport)
+  const party = owner || renter
   return {
     owner,
     renter,
     handoverExpired,
     returnDeadline,
     canClaimHandover: renter && (booked || waiting) && handoverExpired,
-    canConfirmHandover: owner && booked && !handoverExpired,
-    canConfirmReceipt: renter && waiting && !handoverExpired,
-    canConfirmReturn: owner && returning && !returnExpired,
-    canClaimTimeout: renter && returnExpired,
+    canConfirmHandover: owner && booked && !handoverExpired && handoverReady,
+    canConfirmReceipt: renter && waiting && !handoverExpired && handoverReady,
+    canConfirmReturn: owner && returning && !returnExpired && returnReady,
+    canClaimTimeout: renter && returnExpired && returnReady,
     canForceOverdue: owner && active && rental.expectedReturnAt > 0n && now >= rental.expectedReturnAt + 72n * 3600n,
-    canOpenDispute: (owner || renter) && (booked || waiting || active || (returning && !returnExpired)),
+    canOpenDispute: party && (booked || waiting || active || (returning && (!returnExpired || (needsReport && !returnReady)))),
+    awaitingCarReturn: needsReport && rental.status === 4 && rental.expectedReturnAt > 0n && !rental.vehicleReturned,
     canRespond: (owner || renter) && rental.status === 6 && Boolean(dispute) &&
       !/^0x0+$/i.test(dispute.openedBy) && !sameAddress(dispute.openedBy, account) &&
       !dispute.responded && !dispute.resolved && now < dispute.responseDeadline,
