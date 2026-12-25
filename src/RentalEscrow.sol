@@ -2,6 +2,7 @@ pragma solidity ^0.8.20;
 
 import {CarRegistry} from "./CarRegistry.sol";
 import {DisputeResolver, IRentalEscrow} from "./DisputeResolver.sol";
+import {VehicleCondition} from "./VehicleCondition.sol";
 
 contract RentalEscrow is IRentalEscrow {
     enum Status {
@@ -28,6 +29,9 @@ contract RentalEscrow is IRentalEscrow {
     CarRegistry public immutable registry;
     address private immutable deployer;
     DisputeResolver public disputeResolver;
+    VehicleCondition public vehicleCondition;
+    mapping(uint256 => bool) public vehicleReturned;
+    event VehicleReturned(uint256 indexed rentalId);
 
     uint256 public constant HANDOVER_TIMEOUT = 24 hours;
     uint256 public constant RETURN_TIMEOUT = 24 hours;
@@ -39,6 +43,7 @@ contract RentalEscrow is IRentalEscrow {
     uint256 public nextRentalId;
     mapping(uint256 => Rental) public rentals;
     mapping(uint256 => bool) public carBusy;
+    mapping(uint256 => uint256) private activeRental;
     mapping(address => uint256) public balances;
     mapping(uint256 => uint256) public returnRequestedAt;
 
@@ -90,7 +95,15 @@ contract RentalEscrow is IRentalEscrow {
         bookedAt[rentalId] = block.timestamp;
         handoverDeadline[rentalId] = block.timestamp + HANDOVER_TIMEOUT;
         carBusy[carId] = true;
+        activeRental[carId] = rentalId;
         emit RentalBooked(rentalId, carId, msg.sender);
+    }
+
+    function setVehicleCondition(VehicleCondition condition_) external {
+        require(msg.sender == deployer && nextRentalId == 0);
+        require(address(vehicleCondition) == address(0));
+        require(address(condition_.escrow()) == address(this));
+        vehicleCondition = condition_;
     }
 
     function cancelBooking(uint256 rentalId) external {
@@ -163,6 +176,12 @@ contract RentalEscrow is IRentalEscrow {
             unicode"Срок передачи автомобиля истёк"
         );
         rental.status = Status.Active;
+        if (address(vehicleCondition) != address(0)) {
+            require(
+                vehicleCondition.isConfirmed(rentalId, VehicleCondition.Stage.Handover),
+                unicode"Подтвердите акт передачи обеими сторонами"
+            );
+        }
         startedAt[rentalId] = block.timestamp;
         expectedReturnAt[rentalId] = block.timestamp + rental.daysCount * 1 days;
         emit ReceiptConfirmed(rentalId);
@@ -189,6 +208,8 @@ contract RentalEscrow is IRentalEscrow {
             unicode"Действие недоступно в текущем статусе аренды"
         );
         require(msg.sender == rental.owner);
+        _checkReturnReport(rentalId);
+        vehicleReturned[rentalId] = true;
         require(
             block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT,
             unicode"Срок подтверждения возврата истёк"
@@ -203,6 +224,7 @@ contract RentalEscrow is IRentalEscrow {
             unicode"Действие недоступно в текущем статусе аренды"
         );
         require(msg.sender == rental.renter);
+        _checkReturnReport(rentalId);
         require(
             block.timestamp >= returnRequestedAt[rentalId] + RETURN_TIMEOUT,
             unicode"С момента запроса возврата ещё не прошло 24 часа"
@@ -265,7 +287,11 @@ contract RentalEscrow is IRentalEscrow {
                 || status == Status.ReturnRequested,
             unicode"В этом статусе нельзя открыть спор"
         );
-        if (status == Status.ReturnRequested) {
+        if (
+            status == Status.ReturnRequested
+                && (address(vehicleCondition) == address(0)
+                    || vehicleCondition.isConfirmed(rentalId, VehicleCondition.Stage.Return))
+        ) {
             require(
                 block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT,
                 unicode"Срок открытия спора истёк"
@@ -310,7 +336,7 @@ contract RentalEscrow is IRentalEscrow {
         require(ownerCompensation <= rental.deposit, unicode"Компенсация превышает залог");
         uint256 renterDeposit = rental.deposit - ownerCompensation;
         rental.status = Status.Completed;
-        carBusy[rental.carId] = false;
+        _updateVehicleState(rentalId);
         balances[rental.renter] += renterDeposit + paymentRefund;
         balances[rental.owner] += ownerCompensation + rental.payment - paymentRefund;
         emit DisputeResolved(rentalId, renterDeposit, ownerCompensation);
@@ -330,11 +356,47 @@ contract RentalEscrow is IRentalEscrow {
     function _completeRental(uint256 rentalId, uint256 penalty) private {
         Rental storage rental = rentals[rentalId];
         rental.status = Status.Completed;
-        carBusy[rental.carId] = false;
+        _updateVehicleState(rentalId);
         balances[rental.owner] += rental.payment + penalty;
         balances[rental.renter] += rental.deposit - penalty;
         if (penalty > 0) emit LatePenaltyApplied(rentalId, penalty);
         emit RentalCompleted(rentalId);
+    }
+
+    function _updateVehicleState(uint256 rentalId) private {
+        if (
+            address(vehicleCondition) != address(0)
+                && vehicleCondition.isConfirmed(rentalId, VehicleCondition.Stage.Return)
+        ) {
+            vehicleReturned[rentalId] = true;
+        }
+        carBusy[rentals[rentalId].carId] = !_canReleaseCar(rentalId);
+    }
+
+    function _checkReturnReport(uint256 rentalId) private view {
+        if (address(vehicleCondition) != address(0)) {
+            require(
+                vehicleCondition.isConfirmed(rentalId, VehicleCondition.Stage.Return),
+                unicode"Подтвердите акт возврата или откройте спор"
+            );
+        }
+    }
+
+    function _canReleaseCar(uint256 rentalId) private view returns (bool) {
+        return address(vehicleCondition) == address(0) || expectedReturnAt[rentalId] == 0 || vehicleReturned[rentalId]
+            || vehicleCondition.isConfirmed(rentalId, VehicleCondition.Stage.Return);
+    }
+
+    function markCarReturned(uint256 rentalId) external {
+        Rental storage rental = rentals[rentalId];
+        require(msg.sender == rental.owner);
+        require(
+            rental.status == Status.Completed && carBusy[rental.carId] && activeRental[rental.carId] == rentalId,
+            unicode"Нет ожидающего возврата автомобиля"
+        );
+        vehicleReturned[rentalId] = true;
+        carBusy[rental.carId] = false;
+        emit VehicleReturned(rentalId);
     }
 
     function withdraw() external {

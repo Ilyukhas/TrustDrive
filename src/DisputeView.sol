@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 import {CarRegistry} from "./CarRegistry.sol";
 import {RentalEscrow} from "./RentalEscrow.sol";
 import {DisputeResolver} from "./DisputeResolver.sol";
+import {VehicleCondition} from "./VehicleCondition.sol";
 
 contract DisputeView {
     struct DisputeCard {
@@ -16,6 +17,10 @@ contract DisputeView {
         uint256 returnRequestedAt;
         DisputeResolver.Dispute dispute;
         DisputeResolver.DisputeInfo info;
+        VehicleCondition.Report handoverCondition;
+        VehicleCondition.Report returnCondition;
+        bool requiresCondition;
+        bool vehicleReturned;
     }
 
     RentalEscrow public immutable escrow;
@@ -49,5 +54,12 @@ contract DisputeView {
         card.expectedReturnAt = escrow.expectedReturnAt(rentalId);
         card.returnRequestedAt = escrow.returnRequestedAt(rentalId);
         card.info = resolver.getDisputeInfo(rentalId);
+        VehicleCondition condition = escrow.vehicleCondition();
+        card.requiresCondition = address(condition) != address(0);
+        card.vehicleReturned = escrow.vehicleReturned(rentalId);
+        if (card.requiresCondition) {
+            card.handoverCondition = condition.getReport(rentalId, VehicleCondition.Stage.Handover);
+            card.returnCondition = condition.getReport(rentalId, VehicleCondition.Stage.Return);
+        }
     }
 }

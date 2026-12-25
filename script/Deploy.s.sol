@@ -5,6 +5,7 @@ import {CarRegistry} from "../src/CarRegistry.sol";
 import {RentalEscrow} from "../src/RentalEscrow.sol";
 import {DisputeResolver} from "../src/DisputeResolver.sol";
 import {DisputeView} from "../src/DisputeView.sol";
+import {VehicleCondition, IConditionEscrow} from "../src/VehicleCondition.sol";
 
 contract Deploy is Script {
     function run() external returns (CarRegistry registry, RentalEscrow escrow, DisputeResolver resolver) {
@@ -16,6 +17,8 @@ contract Deploy is Script {
         escrow = new RentalEscrow(registry);
         resolver = new DisputeResolver(escrow, arbiter);
         escrow.setDisputeResolver(resolver);
+        VehicleCondition condition = new VehicleCondition(IConditionEscrow(address(escrow)));
+        escrow.setVehicleCondition(condition);
         resolver.setBackupArbiter(backup);
         new DisputeView(escrow);
         vm.stopBroadcast();
