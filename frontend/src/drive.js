@@ -232,7 +232,7 @@ export async function getWriter(client, ethereum, account) {
   if (BigInt(chainId) !== BigInt(client.config.chainId)) throw new Error('Переключите кошелёк на сеть проекта.')
   const accounts = await ethereum.request({ method: 'eth_accounts' })
   if (!sameAddress(accounts[0], account)) throw new Error('Аккаунт изменился. Повторите действие с текущим аккаунтом.')
-  const signer = await new BrowserProvider(ethereum).getSigner(account)
+  const signer = await new BrowserProvider(ethereum, undefined, { cacheTimeout: -1 }).getSigner(account)
   const writer = {
     registry: client.registry.connect(signer),
     escrow: client.escrow.connect(signer),

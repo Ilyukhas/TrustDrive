@@ -55,6 +55,36 @@ test('wrong network and changed account are rejected before signing', async () =
   await assert.rejects(getWriter(client, null, ''), /MetaMask/)
 })
 
+test('После изменения статуса кошелёк заново проверяет разрешение операции', async () => {
+  const address = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
+  const target = '0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512'
+  let active = false
+  let estimates = 0
+  const ethereum = {
+    async request({ method }) {
+      if (method === 'eth_chainId') return '0x7a69'
+      if (method === 'eth_accounts') return [address]
+      if (method === 'eth_estimateGas') {
+        estimates++
+        if (!active) throw { code: -32000, message: 'execution reverted' }
+        return '0x5208'
+      }
+      throw new Error(method)
+    },
+  }
+  const contract = { connect: signer => signer }
+  const writer = await getWriter({ config: { chainId: '31337' }, registry: contract, escrow: contract }, ethereum, address)
+  try {
+    const tx = { to: target, data: '0x586765820000000000000000000000000000000000000000000000000000000000000001' }
+    await assert.rejects(writer.escrow.estimateGas(tx))
+    active = true
+    assert.equal(await writer.escrow.estimateGas(tx), 21000n)
+    assert.equal(estimates, 2)
+  } finally {
+    writer.escrow.provider.destroy()
+  }
+})
+
 test('Технические подробности не попадают в сообщение пользователю', () => {
   assert.equal(
     errorMessage({ reason: 'execution reverted', shortMessage: 'RPC failed', message: 'http://127.0.0.1:8545' }),
