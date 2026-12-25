@@ -635,3 +635,24 @@ input:disabled {
     .car-specs { grid-template-columns: 1fr; }
     .car-dialog-heading { flex-wrap: wrap; }
 }
+
+.inline-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 14px;
+}
+
+.inline-form input,
+.inline-form textarea {
+    width: 100%;
+}
+
+.dispute-box {
+    margin-top: 14px;
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.05);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}

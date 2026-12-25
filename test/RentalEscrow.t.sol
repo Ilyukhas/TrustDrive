@@ -16,12 +16,12 @@ contract RejectingRenter {
         escrow.bookCar{value: msg.value}(0, 2);
     }
 
-    function requestReturn() external {
-        escrow.requestReturn(0);
-    }
-
     function confirmReceipt() external {
         escrow.confirmReceipt(0);
+    }
+
+    function requestReturn() external {
+        escrow.requestReturn(0);
     }
 
     function withdraw() external {
@@ -228,8 +228,6 @@ contract RentalEscrowTest is Test {
         vm.prank(owner);
         escrow.confirmHandover(0);
         vm.prank(renter);
-        vm.expectEmit(true, true, true, false, address(escrow));
-        emit RentalEscrow.AccessGranted(0, 0, renter);
         escrow.confirmReceipt(0);
         vm.prank(owner);
         escrow.openDispute(0);
