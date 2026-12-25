@@ -150,6 +150,15 @@ contract RentalEscrow is IRentalEscrow {
     }
 
     function openDispute(uint256 rentalId) external {
+        _openDispute(rentalId);
+    }
+
+    function openDisputeWithDetails(uint256 rentalId, DisputeResolver.Claim calldata claim) external {
+        _openDispute(rentalId);
+        disputeResolver.registerDispute(rentalId, msg.sender, claim);
+    }
+
+    function _openDispute(uint256 rentalId) private {
         Rental storage rental = rentals[rentalId];
         require(msg.sender == rental.owner || msg.sender == rental.renter);
         require(address(disputeResolver) != address(0));
@@ -182,13 +191,37 @@ contract RentalEscrow is IRentalEscrow {
 
         uint256 renterDeposit = (rental.deposit / 10000) * renterBps + (rental.deposit % 10000) * renterBps / 10000;
         uint256 ownerDeposit = rental.deposit - renterDeposit;
+        uint256 paymentRefund = disputedBeforeHandover[rentalId] ? rental.payment : 0;
+        _settleDispute(rentalId, paymentRefund, ownerDeposit);
+    }
+
+    function getDisputeTerms(uint256 rentalId)
+        external
+        view
+        override
+        returns (address owner, address renter, uint256 payment, uint256 deposit)
+    {
+        Rental storage rental = rentals[rentalId];
+        require(rental.status == Status.Disputed, unicode"Нет открытого спора");
+        return (rental.owner, rental.renter, rental.payment, rental.deposit);
+    }
+
+    function settleDispute(uint256 rentalId, uint256 paymentRefund, uint256 ownerCompensation) external override {
+        require(msg.sender == address(disputeResolver));
+        _settleDispute(rentalId, paymentRefund, ownerCompensation);
+    }
+
+    function _settleDispute(uint256 rentalId, uint256 paymentRefund, uint256 ownerCompensation) private {
+        Rental storage rental = rentals[rentalId];
+        require(rental.status == Status.Disputed, unicode"Нет открытого спора");
+        require(paymentRefund <= rental.payment, unicode"Возврат превышает оплату аренды");
+        require(ownerCompensation <= rental.deposit, unicode"Компенсация превышает залог");
+        uint256 renterDeposit = rental.deposit - ownerCompensation;
         rental.status = Status.Completed;
         carBusy[rental.carId] = false;
-        balances[rental.renter] += renterDeposit;
-        balances[rental.owner] += ownerDeposit;
-        address payee = disputedBeforeHandover[rentalId] ? rental.renter : rental.owner;
-        balances[payee] += rental.payment;
-        emit DisputeResolved(rentalId, renterDeposit, ownerDeposit);
+        balances[rental.renter] += renterDeposit + paymentRefund;
+        balances[rental.owner] += ownerCompensation + rental.payment - paymentRefund;
+        emit DisputeResolved(rentalId, renterDeposit, ownerCompensation);
         emit RentalCompleted(rentalId);
     }
 
