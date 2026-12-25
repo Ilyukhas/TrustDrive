@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
 import { BrowserProvider, formatEther, parseEther } from 'ethers'
-import { bookingValue, createClient, getWriter, loadSnapshot, sameAddress, timeoutDeadline } from './drive'
+import { errorMessage, bookingValue, createClient, getWriter, loadSnapshot, sameAddress, timeoutDeadline } from './drive'
 import './App.css'
+import CarDetailsDialog, { CarPhoto } from './CarDetailsDialog'
+import CarFormFields from './CarFormFields'
+import { parseCarDetails } from './carDetails'
 
 const config = {
   rpcUrl: import.meta.env.VITE_RPC_URL || 'http://127.0.0.1:8545',
@@ -45,12 +48,15 @@ function App() {
   const [notice, setNotice] = useState('')
   const [shares, setShares] = useState({})
   const [now, setNow] = useState(0n)
+  const [selectedCarId, setSelectedCarId] = useState(null)
 
   const correctNetwork = chainId === networkId
   const loaded = result?.account === account && result.version === version
   const loading = Boolean(client && !loaded)
   const canWrite = Boolean(account && correctNetwork && loaded && result.data && !pending)
   const cars = result?.data?.cars ?? []
+  const selectedCar = cars.find(car => String(car.id) === selectedCarId)
+  const supportsDetails = result?.data?.supportsDetails === true
   const myData = result?.account === account ? result.data : null
   const rentals = myData?.rentals ?? []
   const balance = myData?.balance ?? 0n
@@ -68,8 +74,8 @@ function App() {
         const provider = new BrowserProvider(window.ethereum)
         const accounts = await provider.send('eth_requestAccounts', [])
         setAccount(accounts[0])
-      } catch (failure) {
-        console.error('Ошибка подключения:', failure)
+      } catch {
+        setError('Не удалось подключить кошелёк. Попробуйте снова.')
       }
     } else {
       alert('Установите расширение MetaMask!')
@@ -196,7 +202,7 @@ function App() {
       if (failure.code === 4001 || failure.code === 'ACTION_REJECTED') {
         setError('Операция отменена.')
       } else {
-        setError(failure.reason || failure.shortMessage || 'Не удалось выполнить операцию.')
+        setError(errorMessage(failure))
       }
       return false
     } finally {
@@ -213,19 +219,23 @@ function App() {
 
     let price
     let deposit
+    let details
 
     try {
       price = parseEther(fields.get('price').trim().replace(',', '.'))
       deposit = parseEther(fields.get('deposit').trim().replace(',', '.'))
 
-      if (!model || price <= 0n || deposit <= 0n) throw new Error()
-    } catch {
+      if (!model || new TextEncoder().encode(model).length > 120 || price <= 0n || deposit <= 0n) {
+        throw new Error('Проверьте модель, цену и залог.')
+      }
+      details = parseCarDetails(fields)
+    } catch (failure) {
       setNotice('')
-      setError('Проверьте модель, цену и залог.')
+      setError(failure.code ? 'Проверьте цену и залог.' : failure.message || 'Проверьте данные автомобиля.')
       return
     }
 
-    const added = await send(({ registry }) => registry.listCar(model, price, deposit))
+    const added = await send(({ registry }) => registry.listCarWithDetails(model, price, deposit, details))
     if (added) form.reset()
   }
 
@@ -271,12 +281,12 @@ function App() {
         <main>
           {!client && (
               <p className="message error" role="alert">
-                Разверните контракты и выполните npm run configure.
+                Сервис временно недоступен. Попробуйте позже.
               </p>
           )}
           {loaded && !result.data && (
               <p className="message error" role="alert">
-                Не удалось загрузить данные. Проверьте Anvil и адреса контрактов.
+                Не удалось загрузить данные. Обновите страницу или попробуйте позже.
               </p>
           )}
           {error && <p className="message error" role="alert">{error}</p>}
@@ -302,7 +312,10 @@ function App() {
 
                 return (
                     <article key={id} className="card">
-                      <h3>{car.model}</h3>
+                      <CarPhoto key={car.photos[0] || 'empty'} src={car.photos[0]} title={[car.brand, car.model].filter(Boolean).join(' ')} />
+                      <h3>{[car.brand, car.model].filter(Boolean).join(' ')}</h3>
+                      <p className="muted">{[car.year || '', car.city].filter(Boolean).join(' · ') || 'Характеристики не указаны'}</p>
+                      <button type="button" className="secondary" onClick={() => setSelectedCarId(id)}>Подробнее</button>
                       <p>{car.busy ? 'Занят' : 'Доступен'}</p>
                       {ownCar && <p>Ваш автомобиль</p>}
                       <p>{formatEther(car.price)} ETH в день</p>
@@ -349,25 +362,12 @@ function App() {
           <section>
             <h2>Добавить автомобиль</h2>
 
-            <form className="listing-form" onSubmit={addCar}>
-              <label>
-                Модель
-                <input name="model" maxLength={120} required disabled={!canWrite} />
-              </label>
-
-              <label>
-                Цена за день, ETH
-                <input name="price" inputMode="decimal" required disabled={!canWrite} />
-              </label>
-
-              <label>
-                Залог, ETH
-                <input name="deposit" inputMode="decimal" required disabled={!canWrite} />
-              </label>
-
-              <button disabled={!canWrite}>
-                Опубликовать
-              </button>
+            {loaded && result.data && !supportsDetails && (
+              <p className="message">Публикация автомобилей временно недоступна.</p>
+            )}
+            <form className="listing-form car-form" onSubmit={addCar}>
+              <CarFormFields disabled={!canWrite || !supportsDetails} />
+              <button disabled={!canWrite || !supportsDetails}>Опубликовать</button>
             </form>
           </section>
 
@@ -508,6 +508,7 @@ function App() {
                 </div>
               </section>
           )}
+          {selectedCar && <CarDetailsDialog key={selectedCarId} car={selectedCar} onClose={() => setSelectedCarId(null)} />}
         </main>
       </div>
   )

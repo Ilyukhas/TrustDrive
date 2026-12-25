@@ -11,7 +11,7 @@ const registry = address('CarRegistry')
 const escrow = address('RentalEscrow')
 const disputeResolver = address('DisputeResolver') || ''
 
-if (!registry || !escrow) throw new Error('В файле развёртывания отсутствуют адреса контрактов.')
+if (!registry || !escrow) throw new Error()
 const target = new URL('../.env.local', import.meta.url)
 await writeFile(
     target,

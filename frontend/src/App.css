@@ -482,3 +482,156 @@ input:disabled {
     from { transform: translateX(100%); opacity: 0; }
     to { transform: translateX(0); opacity: 1; }
 }
+
+.card .car-photo {
+    width: 100%;
+    height: 190px;
+    object-fit: cover;
+    border-radius: 12px;
+}
+
+.car-photo-empty {
+    display: grid;
+    place-items: center;
+    background: #edf2f9;
+    color: #64748b;
+}
+
+.car-form {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.car-form .form-wide {
+    grid-column: 1 / -1;
+}
+
+.car-form select,
+.car-form textarea {
+    width: 100%;
+    padding: 14px;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    background: white;
+    color: #0f172a;
+    font: inherit;
+}
+
+.car-form textarea {
+    resize: vertical;
+}
+
+.car-form :disabled {
+    cursor: not-allowed;
+}
+
+.car-form select:focus-visible,
+.car-form textarea:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+}
+
+.car-dialog {
+    width: min(800px, calc(100% - 32px));
+    max-height: calc(100dvh - 40px);
+    padding: 0;
+    border: 0;
+    border-radius: 20px;
+    color: #0f172a;
+    background: white;
+}
+
+.car-dialog::backdrop {
+    background: rgb(15 23 42 / 60%);
+}
+
+.car-dialog-content {
+    padding: 28px;
+}
+
+.car-dialog-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 20px;
+}
+
+.car-dialog-heading h2 {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.car-dialog .car-photo {
+    width: 100%;
+    height: 320px;
+    object-fit: contain;
+    border-radius: 12px;
+    background: #edf2f9;
+}
+
+.photo-list {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding: 14px 0;
+}
+
+.photo-list button {
+    flex: 0 0 100px;
+    padding: 3px;
+    background: white;
+    border: 2px solid transparent;
+    box-shadow: none;
+}
+
+.photo-list button[aria-pressed="true"] {
+    border-color: #2563eb;
+}
+
+.photo-list .car-photo {
+    height: 64px;
+    object-fit: cover;
+    font-size: 12px;
+}
+
+.car-specs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.car-specs div {
+    padding: 12px;
+    border-radius: 10px;
+    background: #f1f5f9;
+}
+
+.car-specs dt {
+    font-size: 13px;
+    color: #64748b;
+}
+
+.car-specs dd {
+    margin: 4px 0 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.car-description {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.car-owner {
+    color: #64748b;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+    .car-form { grid-template-columns: 1fr; }
+    .car-dialog-content { padding: 18px; }
+    .car-dialog .car-photo { height: 220px; }
+    .car-specs { grid-template-columns: 1fr; }
+    .car-dialog-heading { flex-wrap: wrap; }
+}

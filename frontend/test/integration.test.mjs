@@ -19,7 +19,7 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
     try { await provider.send('eth_chainId', []); connected = true; break }
     catch { await new Promise(resolve => setTimeout(resolve, 100)) }
   }
-  assert.equal(connected, true, 'Anvil did not start')
+  assert.equal(connected, true)
   const [owner, renter] = await Promise.all([
     provider.getSigner(0),
     provider.getSigner(1),
@@ -61,6 +61,8 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   await send(ownerWriter.registry.listCar('Toyota Camry', parseEther('0.01'), parseEther('0.1')))
   let snapshot = await loadSnapshot(client, renterAddress)
   assert.equal(snapshot.cars[0].model, 'Toyota Camry')
+  assert.equal(snapshot.supportsDetails, true)
+  assert.equal(snapshot.cars[0].year, 0)
   assert.equal(snapshot.cars[0].busy, false)
 
   // Отмена брони
@@ -102,7 +104,30 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   await send(ownerWriter.registry.deactivateCar(0))
   assert.equal((await loadSnapshot(client, renterAddress)).cars.length, 0)
 
+  const details = {
+    brand: 'Toyota', year: 2020, plate: 'TEST123', city: 'Иркутск',
+    transmission: 'Автомат', fuel: 'Бензин', seats: 5,
+    description: 'Передача у вокзала. Чистый салон.',
+    photos: ['https://example.com/front.jpg', 'https://example.com/back.jpg'],
+  }
+  await send(ownerWriter.registry.listCarWithDetails('Camry', parseEther('0.01'), parseEther('0.1'), details))
+  const extended = (await loadSnapshot(client, renterAddress)).cars[0]
+  assert.equal(extended.brand, 'Toyota')
+  assert.equal(extended.year, 2020)
+  assert.equal(extended.plate, 'TEST123')
+  assert.equal(extended.city, 'Иркутск')
+  assert.equal(extended.transmission, 'Автомат')
+  assert.equal(extended.fuel, 'Бензин')
+  assert.equal(extended.seats, 5)
+  assert.equal(extended.description, details.description)
+  assert.deepEqual(extended.photos, details.photos)
+  const rentalId = await client.escrow.nextRentalId()
+  await send(renterWriter.escrow.bookCar(extended.id, 1, { value: bookingValue(extended, '1') }))
+  assert.equal((await loadSnapshot(client, renterAddress)).cars[0].busy, true)
+  await send(renterWriter.escrow.cancelBooking(rentalId))
+  assert.equal((await loadSnapshot(client, renterAddress)).cars[0].busy, false)
+
   const missing = createClient({ ...config, registry: ownerAddress })
   t.after(() => missing.provider.destroy())
-  await assert.rejects(loadSnapshot(missing, renterAddress), /Контракты не найдены/)
+  await assert.rejects(loadSnapshot(missing, renterAddress))
 })

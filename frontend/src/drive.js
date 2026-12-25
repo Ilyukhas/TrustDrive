@@ -1,10 +1,13 @@
 import { BrowserProvider, Contract, JsonRpcProvider, isAddress } from 'ethers'
+import { photoUrl } from './carDetails.js'
 
 export const registryAbi = [
   'function nextCarId() view returns (uint256)',
   'function getCar(uint256) view returns (tuple(uint256 id,address owner,string model,uint256 pricePerDay,uint256 depositAmount,bool isActive))',
   'function cars(uint256) view returns (uint256 id,address owner,string model,uint256 pricePerDay,uint256 depositAmount,bool isActive)',
   'function listCar(string,uint256,uint256)',
+  'function listCarWithDetails(string,uint256,uint256,(string brand,uint16 year,string plate,string city,string transmission,string fuel,uint8 seats,string description,string[] photos))',
+  'function getCarDetails(uint256) view returns (tuple(string brand,uint16 year,string plate,string city,string transmission,string fuel,uint8 seats,string description,string[] photos))',
   'function deactivateCar(uint256)',
 ]
 
@@ -36,12 +39,13 @@ export const sameAddress = (a, b) => Boolean(a && b && a.toLowerCase() === b.toL
 
 export function errorMessage(error) {
   if (error.code === 4001 || error.code === 'ACTION_REJECTED') return 'Транзакция отменена в кошельке.'
-  return error.reason || error.shortMessage || error.message || 'Не удалось выполнить операцию.'
+  if (error.code === 'INSUFFICIENT_FUNDS') return 'Недостаточно средств для оплаты и комиссии.'
+  return 'Не удалось выполнить операцию. Обновите страницу и попробуйте снова.'
 }
 
 export function createClient(config) {
   if (!isAddress(config.registry) || !isAddress(config.escrow)) {
-    throw new Error('Сначала разверните контракты и выполните npm run configure в папке frontend.')
+    throw new Error()
   }
   const provider = new JsonRpcProvider(config.rpcUrl, undefined, { cacheTimeout: -1 })
   const disputeResolver = isAddress(config.disputeResolver || '')
@@ -59,19 +63,27 @@ export function createClient(config) {
 export async function loadSnapshot(client, account) {
   const { config, provider, registry, escrow } = client
   const network = await provider.getNetwork()
-  if (network.chainId !== BigInt(config.chainId)) throw new Error('RPC подключён к другой сети.')
+  if (network.chainId !== BigInt(config.chainId)) throw new Error()
   const codes = await Promise.all([provider.getCode(config.registry), provider.getCode(config.escrow)])
-  if (codes.some(code => code === '0x')) throw new Error('Контракты не найдены. После перезапуска Anvil повторите развёртывание и npm run configure.')
-  if (!sameAddress(await escrow.registry(), config.registry)) throw new Error('RentalEscrow связан с другим реестром автомобилей.')
+  if (codes.some(code => code === '0x')) throw new Error()
+  if (!sameAddress(await escrow.registry(), config.registry)) throw new Error()
   const [carCount, rentalCount, balance] = await Promise.all([
     registry.nextCarId(),
     escrow.nextRentalId(),
     account ? escrow.balances(account) : 0n,
   ])
   const cars = []
+  let supportsDetails = true
+  try {
+    await registry.getCarDetails(0)
+  } catch (error) {
+    if (error.code === 'CALL_EXCEPTION' && (!error.data || error.data === '0x')) supportsDetails = false
+    else throw error
+  }
   for (let id = 0n; id < carCount; id++) {
     const [car, busy] = await Promise.all([registry.cars(id), escrow.carBusy(id)])
     if (car.isActive) {
+      const details = supportsDetails ? await registry.getCarDetails(id) : null
       cars.push({
         id,
         owner: car.owner,
@@ -79,6 +91,15 @@ export async function loadSnapshot(client, account) {
         price: car.pricePerDay,
         deposit: car.depositAmount,
         busy,
+        brand: details?.brand || '',
+        year: Number(details?.year || 0),
+        plate: details?.plate || '',
+        city: details?.city || '',
+        transmission: details?.transmission || '',
+        fuel: details?.fuel || '',
+        seats: Number(details?.seats || 0),
+        description: details?.description || '',
+        photos: details ? Array.from(details.photos).map(photoUrl).filter(Boolean) : [],
       })
     }
   }
@@ -108,7 +129,7 @@ export async function loadSnapshot(client, account) {
       })
     }
   }
-  return { cars, rentals, balance, disputes }
+  return { cars, rentals, balance, disputes, supportsDetails }
 }
 
 export async function getWriter(client, ethereum, account) {

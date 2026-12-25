@@ -152,10 +152,7 @@ contract RentalEscrow is IRentalEscrow {
     function openDispute(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
         require(msg.sender == rental.owner || msg.sender == rental.renter);
-        require(
-            address(disputeResolver) != address(0),
-            unicode"Контракт арбитра ещё не назначен"
-        );
+        require(address(disputeResolver) != address(0));
         address arbiter = disputeResolver.arbiter();
         require(
             arbiter != rental.owner && arbiter != rental.renter,
