@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { formatEther } from 'ethers'
 import { errorMessage, loadDisputeQueue, sameAddress } from './drive'
 import { canDecideDispute } from './rentalRules'
-import { categories, formatTime } from './format'
+import { formatTime } from './format'
 import DecisionForm from './DecisionForm'
 
 const queues = [
@@ -57,7 +57,6 @@ export default function ArbiterPanel({ client, account, roles, legacy, now, vers
               <article className="card" key={String(item.id)}>
                 <h3>Спор по аренде #{String(item.id)}</h3>
                 <p>{[item.car.brand, item.car.model].filter(Boolean).join(' ')}</p>
-                <p className="muted">{categories[item.category]}</p>
                 <p>Оплата: {formatEther(item.payment)} ETH</p>
                 <p>Залог: {formatEther(item.deposit)} ETH</p>
                 <p className="muted">{dispute.responded ? 'Ответ получен.' : `Ответ до: ${formatTime(dispute.responseDeadline)}`}</p>

@@ -143,7 +143,7 @@ export default function RentalCard({ rental, account, now, arbiter, hasResolver,
       )}
 
       {canOpenDispute && disputing && (
-        <OpenDisputeForm rental={rental} canWrite={canWrite} pending={pending} send={send} onError={onError} onClose={() => setDisputing(false)} />
+        <OpenDisputeForm key={account} rental={rental} isOwner={owner} canWrite={canWrite} pending={pending} send={send} onError={onError} onClose={() => setDisputing(false)} />
       )}
       {status === 6 && hasCard && !dispute.resolved && !dispute.responded && <p className="muted">Ответ на спор до: {formatTime(dispute.responseDeadline)}</p>}
       {canRespond && <ResponseForm rentalId={rental.id} canWrite={canWrite} pending={pending} send={send} onError={onError} />}

@@ -1,11 +1,10 @@
 import { toEvidence } from './conditionForm'
 import { parseClaim, parseResponse } from './disputeForm'
-import { categories } from './format'
 import { formatEther } from 'ethers'
 import PhotoPicker from './PhotoPicker'
 import { usePhotos } from './usePhotos'
 
-export function OpenDisputeForm({ rental, canWrite, pending, send, onError, onClose }) {
+export function OpenDisputeForm({ rental, isOwner, canWrite, pending, send, onError, onClose }) {
   const photos = usePhotos()
 
   async function submit(event) {
@@ -20,22 +19,19 @@ export function OpenDisputeForm({ rental, canWrite, pending, send, onError, onCl
       onError(failure.message || 'Проверьте данные спора.')
       return
     }
-    const category = Number(fields.get('category'))
-    if (await send(({ escrow }) => escrow.openDisputeWithEvidence(rental.id, claim, category, evidence))) onClose()
+    if (await send(({ escrow }) => escrow.openDisputeWithEvidence(rental.id, claim, 0, evidence))) onClose()
   }
 
   return (
     <form className="inline-form" onChange={() => onError('')} onSubmit={submit}>
       <h4>Открыть спор</h4>
-      <label>Категория
-        <select name="category" defaultValue="0" disabled={pending}>
-          {categories.map((title, index) => <option key={title} value={index}>{title}</option>)}
-        </select>
-      </label>
       <label>Причина спора<textarea name="description" rows="3" required maxLength="4000" disabled={pending} /></label>
       <PhotoPicker photos={photos} disabled={pending} label="Доказательства" withDescriptions />
-      <label>Возврат оплаты, ETH<input name="requestedRefund" inputMode="decimal" defaultValue="0" disabled={pending} /><small>Не больше {formatEther(rental.payment)} ETH</small></label>
-      <label>Компенсация из залога, ETH<input name="requestedCompensation" inputMode="decimal" defaultValue="0" disabled={pending} /><small>Не больше {formatEther(rental.deposit)} ETH</small></label>
+      {isOwner ? (
+        <label>Компенсация из залога, ETH<input name="requestedCompensation" inputMode="decimal" defaultValue="0" disabled={pending} /><small>Не больше {formatEther(rental.deposit)} ETH</small></label>
+      ) : (
+        <label>Сумма возврата оплаты, ETH<input name="requestedRefund" inputMode="decimal" defaultValue="0" disabled={pending} /><small>Не больше {formatEther(rental.payment)} ETH</small></label>
+      )}
       <div className="card-actions">
         <button disabled={!canWrite || !photos.ready}>Отправить спор</button>
         <button type="button" className="secondary" disabled={pending} onClick={onClose}>Отмена</button>

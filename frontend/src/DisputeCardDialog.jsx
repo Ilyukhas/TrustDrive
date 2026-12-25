@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatEther } from 'ethers'
 import { errorMessage, loadDisputeCard, sameAddress } from './drive'
-import { categories, formatTime, statuses } from './format'
+import { formatTime, statuses } from './format'
 import { photoUrl } from './carDetails'
 import { ConditionView } from './ConditionReport'
 import PhotoGallery from './PhotoGallery'
@@ -82,7 +82,7 @@ function CardBody({ card }) {
         {card.requiresCondition && spec('Фактический возврат', card.vehicleReturned ? 'Подтверждён' : card.startedAt > 0n ? 'Не подтверждён' : 'Автомобиль не передавался')}
       </dl>
 
-      <h3>Претензия: {categories[card.category]}</h3>
+      <h3>Претензия</h3>
       <p className="car-description">{dispute.claim.description}</p>
       <p>Требует вернуть из оплаты: {formatEther(dispute.claim.requestedRefund)} ETH</p>
       <p>Требует компенсацию из залога: {formatEther(dispute.claim.requestedCompensation)} ETH</p>
