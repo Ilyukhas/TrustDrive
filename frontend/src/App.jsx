@@ -31,11 +31,13 @@ const statuses = [
   'Завершено',
   'Отменено',
   'Спор',
+  'Ожидает подтверждения получения',
 ]
 
 const STATUS_BOOKED = 1
 const STATUS_ACTIVE = 2
 const STATUS_RETURN_REQUESTED = 3
+const STATUS_AWAITING_RECEIPT = 7
 
 function App() {
   const [account, setAccount] = useState(null)
@@ -415,6 +417,15 @@ function App() {
                               </button>
                           )}
 
+                          {renter && rental.status === STATUS_AWAITING_RECEIPT && (
+                              <button
+                                  disabled={!canWrite}
+                                  onClick={() => send(({ escrow }) => escrow.confirmReceipt(rental.id))}
+                              >
+                                Подтвердить получение
+                              </button>
+                          )}
+
                           {renter && rental.status === STATUS_ACTIVE && (
                               <button
                                   disabled={!canWrite}
@@ -443,7 +454,7 @@ function App() {
                           )}
 
                           {(owner || renter) &&
-                              [STATUS_BOOKED, STATUS_ACTIVE, STATUS_RETURN_REQUESTED].includes(rental.status) && (
+                              [STATUS_BOOKED, STATUS_AWAITING_RECEIPT, STATUS_ACTIVE, STATUS_RETURN_REQUESTED].includes(rental.status) && (
                                   <button
                                       className="secondary"
                                       disabled={!canWrite}

@@ -21,6 +21,7 @@ export const escrowAbi = [
   'function bookCar(uint256,uint256) payable returns (uint256)',
   'function cancelBooking(uint256)',
   'function confirmHandover(uint256)',
+  'function confirmReceipt(uint256)',
   'function requestReturn(uint256)',
   'function claimReturnTimeout(uint256)',
   'function confirmReturn(uint256)',

@@ -11,7 +11,8 @@ contract RentalEscrow is IRentalEscrow {
         ReturnRequested,
         Completed,
         Cancelled,
-        Disputed
+        Disputed,
+        AwaitingReceipt
     }
 
     struct Rental {
@@ -37,6 +38,7 @@ contract RentalEscrow is IRentalEscrow {
 
     event RentalBooked(uint256 indexed rentalId, uint256 indexed carId, address indexed renter);
     event BookingCancelled(uint256 indexed rentalId);
+    event HandoverConfirmed(uint256 indexed rentalId);
     event RentalStarted(uint256 indexed rentalId);
     event AccessGranted(uint256 indexed rentalId, uint256 indexed carId, address indexed renter);
     event DisputeOpened(uint256 indexed rentalId, address indexed openedBy);
@@ -95,6 +97,17 @@ contract RentalEscrow is IRentalEscrow {
             unicode"Действие недоступно в текущем статусе аренды"
         );
         require(msg.sender == rental.owner);
+        rental.status = Status.AwaitingReceipt;
+        emit HandoverConfirmed(rentalId);
+    }
+
+    function confirmReceipt(uint256 rentalId) external {
+        Rental storage rental = rentals[rentalId];
+        require(
+            rental.status == Status.AwaitingReceipt,
+            unicode"Действие недоступно в текущем статусе аренды"
+        );
+        require(msg.sender == rental.renter);
         rental.status = Status.Active;
         emit RentalStarted(rentalId);
         emit AccessGranted(rentalId, rental.carId, rental.renter);
@@ -169,7 +182,8 @@ contract RentalEscrow is IRentalEscrow {
         );
         Status status = rental.status;
         require(
-            status == Status.Booked || status == Status.Active || status == Status.ReturnRequested,
+            status == Status.Booked || status == Status.AwaitingReceipt || status == Status.Active
+                || status == Status.ReturnRequested,
             unicode"В этом статусе нельзя открыть спор"
         );
         if (status == Status.ReturnRequested) {
@@ -178,7 +192,7 @@ contract RentalEscrow is IRentalEscrow {
                 unicode"Срок открытия спора истёк"
             );
         }
-        disputedBeforeHandover[rentalId] = status == Status.Booked;
+        disputedBeforeHandover[rentalId] = status == Status.Booked || status == Status.AwaitingReceipt;
         rental.status = Status.Disputed;
         emit DisputeOpened(rentalId, msg.sender);
     }

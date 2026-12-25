@@ -20,6 +20,10 @@ contract RejectingRenter {
         escrow.requestReturn(0);
     }
 
+    function confirmReceipt() external {
+        escrow.confirmReceipt(0);
+    }
+
     function withdraw() external {
         escrow.withdraw();
     }
@@ -54,6 +58,8 @@ contract RentalEscrowTest is Test {
         vm.prank(owner);
         escrow.confirmHandover(0);
         vm.prank(renter);
+        escrow.confirmReceipt(0);
+        vm.prank(renter);
         escrow.requestReturn(0);
     }
 
@@ -61,6 +67,103 @@ contract RentalEscrowTest is Test {
         requestCarReturn();
         vm.prank(owner);
         escrow.confirmReturn(0);
+    }
+
+    function test_RentalStartsOnlyAfterBothConfirmations() public {
+        book();
+        vm.recordLogs();
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        assertEq(vm.getRecordedLogs().length, 1);
+        (,,,,,, RentalEscrow.Status status) = escrow.rentals(0);
+        assertEq(uint256(status), uint256(RentalEscrow.Status.AwaitingReceipt));
+        assertTrue(escrow.carBusy(0));
+        assertEq(address(escrow).balance, 5 ether);
+        assertEq(escrow.balances(owner), 0);
+        assertEq(escrow.balances(renter), 0);
+
+        vm.expectEmit(true, false, false, true, address(escrow));
+        emit RentalEscrow.RentalStarted(0);
+        vm.expectEmit(true, true, true, true, address(escrow));
+        emit RentalEscrow.AccessGranted(0, 0, renter);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
+        (,,,,,, status) = escrow.rentals(0);
+        assertEq(uint256(status), uint256(RentalEscrow.Status.Active));
+        assertTrue(escrow.carBusy(0));
+        assertEq(address(escrow).balance, 5 ether);
+    }
+
+    function test_ReceiptRequiresOwnerConfirmationFirst() public {
+        vm.prank(renter);
+        vm.expectRevert();
+        escrow.confirmReceipt(99);
+        book();
+        vm.prank(renter);
+        vm.expectRevert();
+        escrow.confirmReceipt(0);
+        vm.prank(renter);
+        vm.expectRevert();
+        escrow.confirmHandover(0);
+        (,,,,,, RentalEscrow.Status status) = escrow.rentals(0);
+        assertEq(uint256(status), uint256(RentalEscrow.Status.Booked));
+    }
+
+    function test_OnlyRenterCanConfirmReceiptOnce() public {
+        book();
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.prank(owner);
+        vm.expectRevert();
+        escrow.confirmReceipt(0);
+        vm.prank(stranger);
+        vm.expectRevert();
+        escrow.confirmReceipt(0);
+        vm.prank(owner);
+        vm.expectRevert();
+        escrow.confirmHandover(0);
+        vm.startPrank(renter);
+        escrow.confirmReceipt(0);
+        vm.expectRevert();
+        escrow.confirmReceipt(0);
+        vm.stopPrank();
+    }
+
+    function test_PendingReceiptCannotReturnCancelOrRebook() public {
+        book();
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.startPrank(renter);
+        vm.expectRevert();
+        escrow.requestReturn(0);
+        vm.expectRevert();
+        escrow.cancelBooking(0);
+        vm.expectRevert();
+        escrow.claimReturnTimeout(0);
+        vm.expectRevert();
+        escrow.bookCar{value: 5 ether}(0, 2);
+        vm.stopPrank();
+        vm.prank(owner);
+        vm.expectRevert();
+        escrow.confirmReturn(0);
+        assertTrue(escrow.carBusy(0));
+        assertEq(escrow.balances(renter), 0);
+    }
+
+    function test_RenterCanDisputeBeforeReceipt() public {
+        book();
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.openDispute(0);
+        vm.prank(renter);
+        vm.expectRevert();
+        escrow.confirmReceipt(0);
+        vm.prank(arbiter);
+        resolver.resolveDispute(0, 10000);
+        assertEq(escrow.balances(renter), 5 ether);
+        assertEq(escrow.balances(owner), 0);
+        assertFalse(escrow.carBusy(0));
     }
 
     function test_DisputeLocksRentalUntilArbiterResolves() public {
@@ -123,9 +226,11 @@ contract RentalEscrowTest is Test {
     function test_DisputeWhileActive() public {
         book();
         vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.prank(renter);
         vm.expectEmit(true, true, true, false, address(escrow));
         emit RentalEscrow.AccessGranted(0, 0, renter);
-        escrow.confirmHandover(0);
+        escrow.confirmReceipt(0);
         vm.prank(owner);
         escrow.openDispute(0);
         vm.prank(arbiter);
@@ -218,6 +323,8 @@ contract RentalEscrowTest is Test {
 
         vm.prank(owner);
         escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
 
         vm.prank(renter);
         vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
@@ -302,6 +409,8 @@ contract RentalEscrowTest is Test {
         book();
         vm.prank(owner);
         escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
         vm.warp(3 days);
 
         vm.prank(renter);
@@ -337,6 +446,8 @@ contract RentalEscrowTest is Test {
         vm.stopPrank();
         vm.prank(owner);
         escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
         vm.prank(stranger);
         vm.expectRevert();
         escrow.requestReturn(0);
@@ -386,6 +497,7 @@ contract RentalEscrowTest is Test {
         rejecting.book{value: 5 ether}();
         vm.prank(owner);
         escrow.confirmHandover(0);
+        rejecting.confirmReceipt();
         rejecting.requestReturn();
         vm.prank(owner);
         escrow.confirmReturn(0);
