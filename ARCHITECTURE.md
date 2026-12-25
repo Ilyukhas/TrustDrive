@@ -128,8 +128,6 @@ stateDiagram-v2
     Active --> ReturnRequested : requestReturn
     Active --> Completed : forceOverdueReturn
     ReturnRequested --> Completed : confirmReturn, claimReturnTimeout
-    Booked --> Disputed : openDispute
-    AwaitingReceipt --> Disputed : openDispute
     Active --> Disputed : openDispute
     ReturnRequested --> Disputed : openDispute
     Disputed --> Completed : решение арбитра
