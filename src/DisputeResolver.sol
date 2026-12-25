@@ -130,6 +130,11 @@ contract DisputeResolver {
             unicode"Только арбитр или резервный арбитр после истечения срока"
         );
         require(dispute.openedBy != address(0) && !dispute.resolved, unicode"Нет открытого спора");
+        (address owner, address renter,,) = escrow.getDisputeTerms(rentalId);
+        require(
+            msg.sender != owner && msg.sender != renter,
+            unicode"Участник аренды не может решать свой спор"
+        );
         require(
             dispute.responded || block.timestamp >= dispute.responseDeadline,
             unicode"Дождитесь ответа второй стороны или окончания срока"

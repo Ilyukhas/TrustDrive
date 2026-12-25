@@ -5,14 +5,14 @@ import {DisputeResolver, IRentalEscrow} from "./DisputeResolver.sol";
 
 contract RentalEscrow is IRentalEscrow {
     enum Status {
-        None,             // 0
-        Booked,           // 1
-        Active,           // 2
-        ReturnRequested,  // 3
-        Completed,        // 4
-        Cancelled,        // 5
-        Disputed,         // 6
-        AwaitingReceipt   // 7
+        None, // 0
+        Booked, // 1
+        Active, // 2
+        ReturnRequested, // 3
+        Completed, // 4
+        Cancelled, // 5
+        Disputed, // 6
+        AwaitingReceipt // 7
     }
 
     struct Rental {
@@ -32,7 +32,7 @@ contract RentalEscrow is IRentalEscrow {
     uint256 public constant HANDOVER_TIMEOUT = 24 hours;
     uint256 public constant RETURN_TIMEOUT = 24 hours;
     uint256 public constant LATE_GRACE = 24 hours;
-    uint256 public constant LATE_PENALTY_BPS = 1000;          // 10% залога
+    uint256 public constant LATE_PENALTY_BPS = 1000; // 10% залога
     uint256 public constant OVERDUE_FORCE_AFTER = 72 hours;
     uint256 public constant OVERDUE_FORCE_PENALTY_BPS = 3000; // 30% залога
 
@@ -143,9 +143,12 @@ contract RentalEscrow is IRentalEscrow {
             unicode"Действие недоступно в текущем статусе аренды"
         );
         require(msg.sender == rental.owner);
+        require(
+            block.timestamp < handoverDeadline[rentalId],
+            unicode"Срок передачи автомобиля истёк"
+        );
         rental.status = Status.AwaitingReceipt;
         emit HandoverConfirmed(rentalId);
-        emit AccessGranted(rentalId, rental.carId, rental.renter);
     }
 
     function confirmReceipt(uint256 rentalId) external {
@@ -155,11 +158,16 @@ contract RentalEscrow is IRentalEscrow {
             unicode"Действие недоступно в текущем статусе аренды"
         );
         require(msg.sender == rental.renter);
+        require(
+            block.timestamp < handoverDeadline[rentalId],
+            unicode"Срок передачи автомобиля истёк"
+        );
         rental.status = Status.Active;
         startedAt[rentalId] = block.timestamp;
         expectedReturnAt[rentalId] = block.timestamp + rental.daysCount * 1 days;
         emit ReceiptConfirmed(rentalId);
         emit RentalStarted(rentalId);
+        emit AccessGranted(rentalId, rental.carId, rental.renter);
     }
 
     function requestReturn(uint256 rentalId) external {
@@ -206,7 +214,7 @@ contract RentalEscrow is IRentalEscrow {
     function forceOverdueReturn(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
         require(
-            rental.status == Status.Active || rental.status == Status.ReturnRequested,
+            rental.status == Status.Active,
             unicode"Принудительное завершение доступно только для активной аренды"
         );
         require(msg.sender == rental.owner);
@@ -215,7 +223,7 @@ contract RentalEscrow is IRentalEscrow {
             block.timestamp >= expectedReturnAt[rentalId] + OVERDUE_FORCE_AFTER,
             unicode"Срок принудительного возврата ещё не наступил"
         );
-        uint256 penalty = (rental.deposit * OVERDUE_FORCE_PENALTY_BPS) / 10000;
+        uint256 penalty = _depositShare(rental.deposit, OVERDUE_FORCE_PENALTY_BPS);
         emit OverdueReturnForced(rentalId, penalty);
         _completeRental(rentalId, penalty);
     }
@@ -243,10 +251,8 @@ contract RentalEscrow is IRentalEscrow {
         );
         Status status = rental.status;
         require(
-            status == Status.Booked ||
-            status == Status.AwaitingReceipt ||
-            status == Status.Active ||
-            status == Status.ReturnRequested,
+            status == Status.Booked || status == Status.AwaitingReceipt || status == Status.Active
+                || status == Status.ReturnRequested,
             unicode"В этом статусе нельзя открыть спор"
         );
         if (status == Status.ReturnRequested) {
@@ -303,9 +309,12 @@ contract RentalEscrow is IRentalEscrow {
 
     function _latePenalty(uint256 rentalId, Rental storage rental) private view returns (uint256) {
         if (expectedReturnAt[rentalId] == 0) return 0;
-        if (block.timestamp <= expectedReturnAt[rentalId] + LATE_GRACE) return 0;
-        uint256 penalty = (rental.deposit * LATE_PENALTY_BPS) / 10000;
-        return penalty > rental.deposit ? rental.deposit : penalty;
+        if (returnRequestedAt[rentalId] <= expectedReturnAt[rentalId] + LATE_GRACE) return 0;
+        return _depositShare(rental.deposit, LATE_PENALTY_BPS);
+    }
+
+    function _depositShare(uint256 deposit, uint256 bps) private pure returns (uint256) {
+        return (deposit / 10000) * bps + (deposit % 10000) * bps / 10000;
     }
 
     function _completeRental(uint256 rentalId, uint256 penalty) private {

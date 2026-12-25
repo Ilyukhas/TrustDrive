@@ -5,7 +5,7 @@ import test from 'node:test'
 import { ContractFactory, JsonRpcProvider, parseEther } from 'ethers'
 import { bookingValue, createClient, getWriter, loadSnapshot } from '../src/drive.js'
 
-test('client performs rental lifecycle against real Foundry contracts in Anvil', { timeout: 60000 }, async t => {
+test('client performs rental lifecycle against real Foundry contracts in Anvil', { timeout: 90000 }, async t => {
   const port = process.env.TEST_ANVIL_PORT || '18547'
   const rpcUrl = `http://127.0.0.1:${port}`
   const node = spawn(process.env.ANVIL_BIN || 'anvil', ['--port', port, '--silent'], { stdio: 'ignore' })
@@ -37,6 +37,8 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   const escrow = await deploy('RentalEscrow', [await registry.getAddress()])
   const arbiterAddress = await (await provider.getSigner(2)).getAddress()
   const resolver = await deploy('DisputeResolver', [await escrow.getAddress(), arbiterAddress])
+  const backupAddress = await (await provider.getSigner(3)).getAddress()
+  await (await resolver.setBackupArbiter(backupAddress)).wait()
   await (await escrow.setDisputeResolver(await resolver.getAddress())).wait()
   const config = {
     rpcUrl,
@@ -134,6 +136,96 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   assert.equal((await loadSnapshot(client, renterAddress)).cars[0].busy, true)
   await send(renterWriter.escrow.cancelBooking(rentalId))
   assert.equal((await loadSnapshot(client, renterAddress)).cars[0].busy, false)
+
+  const refund = bookingValue(extended, '1')
+  const beforeCancellation = await loadSnapshot(client, renterAddress)
+  const ownerBalance = (await loadSnapshot(client, ownerAddress)).balance
+  const rejectedId = await client.escrow.nextRentalId()
+  await send(renterWriter.escrow.bookCar(extended.id, 1, { value: refund }))
+  await assert.rejects(renterWriter.escrow.rejectBooking(rejectedId))
+  await send(ownerWriter.escrow.rejectBooking(rejectedId))
+  snapshot = await loadSnapshot(client, renterAddress)
+  assert.equal(snapshot.rentals.find(item => item.id === rejectedId).status, 5)
+  assert.equal(snapshot.balance, beforeCancellation.balance + refund)
+  assert.equal(snapshot.cars[0].busy, false)
+
+  const expiredId = await client.escrow.nextRentalId()
+  await send(renterWriter.escrow.bookCar(extended.id, 1, { value: refund }))
+  await send(ownerWriter.escrow.confirmHandover(expiredId))
+  snapshot = await loadSnapshot(client, renterAddress)
+  const waiting = snapshot.rentals.find(item => item.id === expiredId)
+  assert.equal(waiting.handoverDeadline - waiting.bookedAt, 86400n)
+  assert.equal(waiting.status, 7)
+  await assert.rejects(renterWriter.escrow.claimHandoverTimeout(expiredId))
+  await provider.send('evm_setNextBlockTimestamp', [Number(waiting.handoverDeadline)])
+  await provider.send('evm_mine', [])
+  snapshot = await loadSnapshot(client, renterAddress)
+  assert.ok(snapshot.chainTimestamp >= waiting.handoverDeadline)
+  await assert.rejects(renterWriter.escrow.confirmReceipt(expiredId))
+  await assert.rejects(ownerWriter.escrow.claimHandoverTimeout(expiredId))
+  await send(renterWriter.escrow.claimHandoverTimeout(expiredId))
+  snapshot = await loadSnapshot(client, renterAddress)
+  assert.equal(snapshot.rentals.find(item => item.id === expiredId).status, 5)
+  assert.equal(snapshot.balance, beforeCancellation.balance + 2n * refund)
+  assert.equal(snapshot.cars[0].busy, false)
+  await assert.rejects(renterWriter.escrow.claimHandoverTimeout(expiredId))
+
+  const noHandoverId = await client.escrow.nextRentalId()
+  await send(renterWriter.escrow.bookCar(extended.id, 1, { value: refund }))
+  const noHandoverDeadline = await client.escrow.handoverDeadline(noHandoverId)
+  await provider.send('evm_setNextBlockTimestamp', [Number(noHandoverDeadline)])
+  await provider.send('evm_mine', [])
+  await assert.rejects(ownerWriter.escrow.confirmHandover(noHandoverId))
+  await send(renterWriter.escrow.claimHandoverTimeout(noHandoverId))
+  snapshot = await loadSnapshot(client, renterAddress)
+  assert.equal(snapshot.balance, beforeCancellation.balance + 3n * refund)
+  assert.equal(snapshot.cars[0].busy, false)
+  assert.equal((await loadSnapshot(client, ownerAddress)).balance, ownerBalance)
+  await send(renterWriter.escrow.withdraw())
+  assert.equal((await loadSnapshot(client, renterAddress)).balance, 0n)
+
+  const detailedId = await client.escrow.nextRentalId()
+  await send(renterWriter.escrow.bookCar(extended.id, 1, { value: refund }))
+  await send(ownerWriter.escrow.confirmHandover(detailedId))
+  await send(renterWriter.escrow.confirmReceipt(detailedId))
+  await send(renterWriter.escrow.openDisputeWithDetails(detailedId, {
+    description: 'Повреждение при передаче', evidenceURI: 'ipfs://claim',
+    requestedRefund: parseEther('0.005'), requestedCompensation: 0,
+  }))
+  await send(ownerWriter.disputeResolver.submitResponse(detailedId, 'Прошу учесть фотографии', 'ipfs://response'))
+  const backupWriter = await getWriter(client, wallet(backupAddress), backupAddress)
+  let backupView = await loadSnapshot(client, backupAddress)
+  assert.equal(backupView.isBackupArbiter, true)
+  const detailed = backupView.disputes.find(item => item.id === detailedId)
+  assert.equal(detailed.dispute.response, 'Прошу учесть фотографии')
+  assert.equal(detailed.dispute.responseEvidenceURI, 'ipfs://response')
+  await assert.rejects(backupWriter.disputeResolver.resolveDisputeWithAmounts(detailedId, 0, 0, 'Решение'))
+  await provider.send('evm_setNextBlockTimestamp', [Number(detailed.dispute.responseDeadline + backupView.reviewPeriod)])
+  await provider.send('evm_mine', [])
+  await send(backupWriter.disputeResolver.resolveDisputeWithAmounts(detailedId, parseEther('0.005'), 0, 'Решение резервного арбитра'))
+  backupView = await loadSnapshot(client, backupAddress)
+  assert.equal(backupView.disputes.length, 0)
+  snapshot = await loadSnapshot(client, renterAddress)
+  const decided = snapshot.rentals.find(item => item.id === detailedId)
+  assert.equal(decided.status, 4)
+  assert.equal(decided.dispute.resolved, true)
+  assert.equal(decided.dispute.decision, 'Решение резервного арбитра')
+  assert.equal(decided.dispute.paymentRefund, parseEther('0.005'))
+
+  const timelyId = await client.escrow.nextRentalId()
+  await send(renterWriter.escrow.bookCar(extended.id, 1, { value: refund }))
+  await send(ownerWriter.escrow.confirmHandover(timelyId))
+  await send(renterWriter.escrow.confirmReceipt(timelyId))
+  const expected = await client.escrow.expectedReturnAt(timelyId)
+  await provider.send('evm_setNextBlockTimestamp', [Number(expected) - 10])
+  await provider.send('evm_mine', [])
+  await send(renterWriter.escrow.requestReturn(timelyId))
+  await provider.send('evm_setNextBlockTimestamp', [Number(expected) + 4 * 86400])
+  await provider.send('evm_mine', [])
+  await assert.rejects(ownerWriter.escrow.forceOverdueReturn(timelyId))
+  const beforeTimelyReturn = (await loadSnapshot(client, renterAddress)).balance
+  await send(renterWriter.escrow.claimReturnTimeout(timelyId))
+  assert.equal((await loadSnapshot(client, renterAddress)).balance, beforeTimelyReturn + extended.deposit)
 
   const missing = createClient({ ...config, registry: ownerAddress })
   t.after(() => missing.provider.destroy())

@@ -292,4 +292,68 @@ contract DisputeResolverTest is Test {
         assertEq(escrow.balances(owner), 2 ether - refund + compensation);
         assertEq(escrow.balances(owner) + escrow.balances(renter), 5 ether);
     }
+
+    function test_BackupCanResolveOnlyAfterReviewDeadline() public {
+        address backup = makeAddr("backup");
+        resolver.setBackupArbiter(backup);
+        openClaim(renter);
+        respond(owner);
+        uint256 deadline = resolver.getDispute(0).responseDeadline + resolver.REVIEW_PERIOD();
+        vm.warp(deadline - 1);
+        vm.prank(backup);
+        vm.expectRevert();
+        resolver.resolveDisputeWithAmounts(0, 2 ether, 0, unicode"Решение");
+        vm.warp(deadline);
+        vm.prank(backup);
+        resolver.resolveDisputeWithAmounts(0, 2 ether, 0, unicode"Решение резервного арбитра");
+        assertEq(escrow.balances(renter), 5 ether);
+        assertFalse(escrow.carBusy(0));
+        assertTrue(resolver.getDispute(0).resolved);
+        vm.prank(arbiter);
+        vm.expectRevert();
+        resolver.resolveDisputeWithAmounts(0, 0, 3 ether, unicode"Повторное решение");
+    }
+
+    function test_BackupCannotResolveOwnRental() public {
+        resolver.setBackupArbiter(renter);
+        openClaim(renter);
+        vm.warp(resolver.getDispute(0).responseDeadline + resolver.REVIEW_PERIOD());
+        vm.prank(renter);
+        vm.expectRevert();
+        resolver.resolveDisputeWithAmounts(0, 2 ether, 0, unicode"Решение");
+        resolver.setBackupArbiter(owner);
+        vm.prank(owner);
+        vm.expectRevert();
+        resolver.resolveDisputeWithAmounts(0, 0, 3 ether, unicode"Решение");
+        assertFalse(resolver.getDispute(0).resolved);
+        decide(2 ether, 0);
+        assertEq(escrow.balances(renter), 5 ether);
+    }
+
+    function test_OnlyDeployerOrArbiterCanSetBackup() public {
+        address backup = makeAddr("backup");
+        vm.prank(stranger);
+        vm.expectRevert();
+        resolver.setBackupArbiter(backup);
+        vm.expectRevert();
+        resolver.setBackupArbiter(address(0));
+        vm.expectRevert();
+        resolver.setBackupArbiter(arbiter);
+        vm.expectRevert();
+        resolver.setBackupArbiter(address(escrow));
+        vm.prank(arbiter);
+        resolver.setBackupArbiter(backup);
+        assertEq(resolver.backupArbiter(), backup);
+    }
+
+    function test_BackupCannotUseLegacyDecision() public {
+        address backup = makeAddr("backup");
+        resolver.setBackupArbiter(backup);
+        openClaim(renter);
+        vm.warp(resolver.getDispute(0).responseDeadline + resolver.REVIEW_PERIOD());
+        vm.prank(backup);
+        vm.expectRevert();
+        resolver.resolveDispute(0, 10000);
+        assertFalse(resolver.getDispute(0).resolved);
+    }
 }

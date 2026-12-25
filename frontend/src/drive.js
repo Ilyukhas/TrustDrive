@@ -81,15 +81,22 @@ export async function loadSnapshot(client, account) {
   if (!sameAddress(await escrow.registry(), config.registry)) throw new Error()
 
   const latest = await provider.getBlock('latest')
-  const chainTimestamp = BigInt(latest?.timestamp ?? Math.floor(Date.now() / 1000))
+  if (!latest) throw new Error()
+  const chainTimestamp = BigInt(latest.timestamp)
 
   let arbiterAddr = null
   let backupAddr = null
   let reviewPeriod = 0n
   if (client.disputeResolver) {
-    try { arbiterAddr = await client.disputeResolver.arbiter() } catch {/* */}
-    try { backupAddr = await client.disputeResolver.backupArbiter() } catch {/* */}
-    try { reviewPeriod = await client.disputeResolver.REVIEW_PERIOD() } catch {/* */}
+    if (!sameAddress(await client.disputeResolver.escrow(), config.escrow)) throw new Error()
+    const roles = await Promise.all([
+      client.disputeResolver.arbiter(),
+      client.disputeResolver.backupArbiter(),
+      client.disputeResolver.REVIEW_PERIOD(),
+    ])
+    arbiterAddr = roles[0]
+    backupAddr = roles[1]
+    reviewPeriod = roles[2]
   }
   const isArbiter = Boolean(account && arbiterAddr && sameAddress(account, arbiterAddr))
   const isBackupArbiter = Boolean(account && backupAddr && backupAddr !== '0x0000000000000000000000000000000000000000' && sameAddress(account, backupAddr))
@@ -142,13 +149,13 @@ export async function loadSnapshot(client, account) {
       escrow.startedAt(id),
       escrow.expectedReturnAt(id),
     ])
-    let returnRequestedAt = 0n
-    try { returnRequestedAt = await escrow.returnRequestedAt(id) } catch {/* */}
+    const returnRequestedAt = await escrow.returnRequestedAt(id)
+    const isParty = sameAddress(rental.owner, account) || sameAddress(rental.renter, account)
 
     let dispute = null
-    if (Number(rental.status) === 6 && client.disputeResolver) {
-      try {
-        const raw = await client.disputeResolver.getDispute(id)
+    if (client.disputeResolver && (Number(rental.status) === 6 || (Number(rental.status) === 4 && isParty))) {
+      const raw = await client.disputeResolver.getDispute(id)
+      if (Number(rental.status) === 6 || raw.openedBy !== '0x0000000000000000000000000000000000000000') {
         dispute = {
           openedBy: raw.openedBy,
           responseDeadline: raw.responseDeadline,
@@ -167,10 +174,9 @@ export async function loadSnapshot(client, account) {
           ownerCompensation: raw.ownerCompensation,
           resolvedAt: raw.resolvedAt,
         }
-      } catch {/* */}
+      }
     }
 
-    const isParty = sameAddress(rental.owner, account) || sameAddress(rental.renter, account)
     if (isParty) {
       rentals.push({
         id,
@@ -197,6 +203,9 @@ export async function loadSnapshot(client, account) {
         renter: rental.renter,
         payment: rental.payment,
         deposit: rental.deposit,
+        startedAt: started,
+        expectedReturnAt: expected,
+        returnRequestedAt,
         dispute,
       })
     }

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { BrowserProvider, formatEther, parseEther } from 'ethers'
-import { errorMessage, bookingValue, createClient, getWriter, loadSnapshot, sameAddress, timeoutDeadline } from './drive'
+import { errorMessage, bookingValue, createClient, getWriter, loadSnapshot, sameAddress } from './drive'
+import { rentalActions, canDecideDispute } from './rentalRules'
+import { parseClaim, parseResponse, parseDecision } from './disputeForm'
 import './App.css'
 import CarDetailsDialog, { CarPhoto } from './CarDetailsDialog'
 import CarFormFields from './CarFormFields'
@@ -37,15 +39,9 @@ const statuses = [
 const STATUS_BOOKED = 1
 const STATUS_ACTIVE = 2
 const STATUS_RETURN_REQUESTED = 3
-const STATUS_DISPUTED = 6
 const STATUS_AWAITING_RECEIPT = 7
 
-const parseEthOrZero = value => {
-  const text = (value || '').trim().replace(',', '.')
-  return text ? parseEther(text) : 0n
-}
-
-const formatTime = value => (value && value > 0n ? new Date(Number(value) * 1000).toLocaleString() : '—')
+const formatTime = value => (value && value > 0n ? new Date(Number(value) * 1000).toLocaleString('ru-RU') : '—')
 const isZeroAddress = value => !value || /^0x0+$/i.test(value)
 
 function App() {
@@ -72,17 +68,35 @@ function App() {
   const rentals = myData?.rentals ?? []
   const disputes = myData?.disputes ?? []
   const balance = myData?.balance ?? 0n
-  const chainNow = myData?.chainTimestamp ?? now
+  const chainNow = now || myData?.chainTimestamp || 0n
   const reviewPeriod = myData?.reviewPeriod ?? 0n
   const isArbiter = myData?.isArbiter === true
   const isBackupArbiter = myData?.isBackupArbiter === true
 
   useEffect(() => {
-    const update = () => setNow(BigInt(Math.floor(Date.now() / 1000)))
+    if (notice !== 'Операция выполнена.') return
+    const timer = setTimeout(() => setNotice(''), 4000)
+    return () => clearTimeout(timer)
+  }, [notice])
+
+  useEffect(() => {
+    if (!client) return
+    let active = true
+    const update = async () => {
+      try {
+        const block = await client.provider.getBlock('latest')
+        if (active && block) setNow(BigInt(block.timestamp))
+      } catch {
+        if (active) setNow(0n)
+      }
+    }
     update()
     const timer = setInterval(update, 15000)
-    return () => clearInterval(timer)
-  }, [])
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [version])
 
   const connectWallet = async () => {
     if (window.ethereum) {
@@ -102,7 +116,13 @@ function App() {
     const wallet = window.ethereum
     if (!wallet) return
     let active = true
-    function changeAccount(accounts) { if (active) setAccount(accounts[0] ?? null) }
+    function changeAccount(accounts) {
+      if (!active) return
+      setAccount(accounts[0] ?? null)
+      setDisputeFormId(null)
+      setError('')
+      setNotice('')
+    }
     function changeNetwork(id) { if (active) setChainId(id) }
     function disconnect() { changeAccount([]); changeNetwork('') }
     wallet.on?.('accountsChanged', changeAccount)
@@ -182,6 +202,7 @@ function App() {
       refresh()
       return true
     } catch (failure) {
+      console.error(failure)
       setNotice('')
       if (failure.code === 4001 || failure.code === 'ACTION_REJECTED') setError('Операция отменена.')
       else setError(errorMessage(failure))
@@ -215,57 +236,48 @@ function App() {
     if (added) form.reset()
   }
 
-  async function openDispute(event, rentalId) {
+  async function openDispute(event, rental) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    const description = fields.get('description').trim()
     let claim
     try {
-      claim = {
-        description,
-        evidenceURI: fields.get('evidenceURI').trim(),
-        requestedRefund: parseEthOrZero(fields.get('requestedRefund')),
-        requestedCompensation: parseEthOrZero(fields.get('requestedCompensation')),
-      }
-      if (!description || new TextEncoder().encode(description).length > 4000) {
-        throw new Error('Опишите спор (до 4000 символов).')
-      }
+      claim = parseClaim(fields, rental)
     } catch (failure) {
+      setNotice('')
       setError(failure.message || 'Проверьте данные спора.')
       return
     }
-    const ok = await send(({ escrow }) => escrow.openDisputeWithDetails(rentalId, claim))
+    const ok = await send(({ escrow }) => escrow.openDisputeWithDetails(rental.id, claim))
     if (ok) setDisputeFormId(null)
   }
 
   async function submitResponse(event, rentalId) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    const response = fields.get('response').trim()
-    const evidenceURI = fields.get('responseEvidenceURI').trim()
-    if (!response || new TextEncoder().encode(response).length > 4000) {
-      setError('Напишите ответ (до 4000 символов).')
+    let response
+    try {
+      response = parseResponse(fields)
+    } catch (failure) {
+      setNotice('')
+      setError(failure.message)
       return
     }
-    await send(({ disputeResolver }) => disputeResolver.submitResponse(rentalId, response, evidenceURI))
+    await send(({ disputeResolver }) => disputeResolver.submitResponse(rentalId, response.response, response.evidenceURI))
   }
 
-  async function resolveDetailed(event, rentalId) {
+  async function resolveDetailed(event, rental) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    let paymentRefund
-    let ownerCompensation
-    const decision = fields.get('decision').trim()
+    let decision
     try {
-      paymentRefund = parseEthOrZero(fields.get('paymentRefund'))
-      ownerCompensation = parseEthOrZero(fields.get('ownerCompensation'))
-      if (!decision || new TextEncoder().encode(decision).length > 4000) throw new Error('Укажите обоснование решения.')
+      decision = parseDecision(fields, rental)
     } catch (failure) {
+      setNotice('')
       setError(failure.message || 'Проверьте решение.')
       return
     }
     await send(({ disputeResolver }) =>
-      disputeResolver.resolveDisputeWithAmounts(rentalId, paymentRefund, ownerCompensation, decision),
+      disputeResolver.resolveDisputeWithAmounts(rental.id, decision.paymentRefund, decision.ownerCompensation, decision.decision),
     )
   }
 
@@ -295,10 +307,12 @@ function App() {
       </header>
 
       <main>
+        <div className="notifications">
         {!client && <p className="message error" role="alert">Сервис временно недоступен. Попробуйте позже.</p>}
         {loaded && !result.data && <p className="message error" role="alert">Не удалось загрузить данные. Обновите страницу.</p>}
-        {error && <p className="message error" role="alert">{error}</p>}
-        {notice && <p className="message" role="status">{notice}</p>}
+        {error && <div className="message error" role="alert"><span>{error}</span><button type="button" className="notification-close" aria-label="Закрыть сообщение об ошибке" onClick={() => setError('')}>×</button></div>}
+        {notice && <div className="message" role="status"><span>{notice}</span>{!pending && <button type="button" className="notification-close" aria-label="Закрыть уведомление" onClick={() => setNotice('')}>×</button>}</div>}
+        </div>
 
         <section>
           <div className="section-heading">
@@ -358,42 +372,44 @@ function App() {
           <section>
             <h2>Мои аренды</h2>
             {loaded && result.data && rentals.length === 0 && <p>Пока нет аренд.</p>}
-            <div className="catalog">
+            <div className="catalog rental-catalog">
               {rentals.map(rental => {
-                const owner = sameAddress(rental.owner, account)
-                const renter = sameAddress(rental.renter, account)
+                const {
+                  owner, renter, handoverExpired, returnDeadline, canClaimHandover,
+                  canConfirmHandover, canConfirmReceipt, canConfirmReturn, canClaimTimeout,
+                  canForceOverdue, canOpenDispute, canRespond, overdue, lateReturn,
+                } = rentalActions(rental, account, chainNow)
                 const id = String(rental.id)
                 const handoverDeadline = rental.handoverDeadline ?? 0n
                 const expectedReturnAt = rental.expectedReturnAt ?? 0n
                 const returnRequestedAt = rental.returnRequestedAt ?? 0n
-                const canClaimHandover = (rental.status === STATUS_BOOKED || rental.status === STATUS_AWAITING_RECEIPT) &&
-                  renter && handoverDeadline > 0n && chainNow >= handoverDeadline
-                const canClaimTimeout = rental.status === STATUS_RETURN_REQUESTED && renter &&
-                  returnRequestedAt > 0n && chainNow >= timeoutDeadline(returnRequestedAt)
-                const canForceOverdue = owner &&
-                  (rental.status === STATUS_ACTIVE || rental.status === STATUS_RETURN_REQUESTED) &&
-                  expectedReturnAt > 0n && chainNow >= expectedReturnAt + 72n * 3600n
-                const overdue = (rental.status === STATUS_ACTIVE || rental.status === STATUS_RETURN_REQUESTED) &&
-                  expectedReturnAt > 0n && chainNow > expectedReturnAt
                 const dispute = rental.dispute
-                const canOpenDispute = (owner || renter) &&
-                  [STATUS_BOOKED, STATUS_AWAITING_RECEIPT, STATUS_ACTIVE, STATUS_RETURN_REQUESTED].includes(rental.status)
-                const canRespond = rental.status === STATUS_DISPUTED && dispute && !isZeroAddress(dispute.openedBy) &&
-                  !sameAddress(dispute.openedBy, account) && !dispute.responded && chainNow < dispute.responseDeadline
 
                 return (
                   <article className="card" key={id}>
                     <h3>Аренда #{id} · авто #{String(rental.carId)}</h3>
-                    <p>{statuses[rental.status] ?? 'Неизвестный статус'}</p>
-                    <p>{owner ? 'Вы владелец' : 'Вы арендатор'}</p>
+                    <span className={`badge${overdue ? ' busy' : ''}`}>{statuses[rental.status] ?? 'Неизвестный статус'}</span>
+                    <p className="muted">{owner ? 'Вы владелец' : 'Вы арендатор'}</p>
                     <p>Срок: {String(rental.days)} дн.</p>
                     <p>Оплата: {formatEther(rental.payment)} ETH</p>
                     <p>Залог: {formatEther(rental.deposit)} ETH</p>
                     <p className="muted">Бронь: {formatTime(rental.bookedAt)}</p>
-                    <p className="muted">Передать до: {formatTime(handoverDeadline)}</p>
-                    {expectedReturnAt > 0n && <p className="muted">Ожидаемый возврат: {formatTime(expectedReturnAt)}</p>}
+                    {[STATUS_BOOKED, STATUS_AWAITING_RECEIPT].includes(rental.status) && <p className="muted">Передать до: {formatTime(handoverDeadline)}</p>}
+                    {handoverExpired && [STATUS_BOOKED, STATUS_AWAITING_RECEIPT].includes(rental.status) && (
+                      <p className="message" role="status">
+                        Срок передачи истёк. Арендатор может отменить аренду с полным возвратом оплаты и залога. После отмены деньги доступны по кнопке «Вывести средства».
+                      </p>
+                    )}
+                    {rental.startedAt > 0n && <p className="muted">Начало аренды: {formatTime(rental.startedAt)}</p>}
+                    {expectedReturnAt > 0n && <p className="muted">Вернуть до: {formatTime(expectedReturnAt)}</p>}
+                    {returnRequestedAt > 0n && <p className="muted">Возврат запрошен: {formatTime(returnRequestedAt)}{lateReturn && ' · с просрочкой'}</p>}
+                    {rental.status === STATUS_RETURN_REQUESTED && <p className="muted">Подтвердить возврат до: {formatTime(returnDeadline)}</p>}
                     {overdue && <p className="message error" role="alert">Просрочка возврата</p>}
+                    {rental.status === STATUS_ACTIVE && (
+                      <p className="muted">При задержке больше суток удерживается 10% залога. Через 72 часа просрочки владелец может завершить аренду с удержанием 30% залога.</p>
+                    )}
 
+                    <div className="card-actions">
                     {renter && rental.status === STATUS_BOOKED && (
                       <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.cancelBooking(rental.id))}>
                         Отменить бронь
@@ -406,15 +422,17 @@ function App() {
                     )}
                     {owner && rental.status === STATUS_BOOKED && (
                       <>
-                        <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.confirmHandover(rental.id))}>
-                          Подтвердить передачу
-                        </button>
+                        {canConfirmHandover && (
+                          <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.confirmHandover(rental.id))}>
+                            Подтвердить передачу
+                          </button>
+                        )}
                         <button className="secondary" disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.rejectBooking(rental.id))}>
                           Отклонить бронь
                         </button>
                       </>
                     )}
-                    {renter && rental.status === STATUS_AWAITING_RECEIPT && (
+                    {canConfirmReceipt && (
                       <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.confirmReceipt(rental.id))}>
                         Подтвердить получение
                       </button>
@@ -429,7 +447,7 @@ function App() {
                         Завершить по таймауту
                       </button>
                     )}
-                    {owner && rental.status === STATUS_RETURN_REQUESTED && !canClaimTimeout && (
+                    {canConfirmReturn && (
                       <button disabled={!canWrite} onClick={() => send(({ escrow }) => escrow.confirmReturn(rental.id))}>
                         Подтвердить возврат
                       </button>
@@ -444,14 +462,19 @@ function App() {
                         Открыть спор
                       </button>
                     )}
+                    </div>
 
-                    {disputeFormId === id && (
-                      <form className="inline-form" onSubmit={event => openDispute(event, rental.id)}>
-                        <textarea name="description" rows="3" required placeholder="Описание спора" disabled={pending} />
-                        <input name="evidenceURI" placeholder="Ссылка на доказательства (необязательно)" disabled={pending} />
-                        <input name="requestedRefund" inputMode="decimal" placeholder="Возврат оплаты, ETH (0)" disabled={pending} />
-                        <input name="requestedCompensation" inputMode="decimal" placeholder="Компенсация из залога, ETH (0)" disabled={pending} />
-                        <button disabled={!canWrite}>Отправить спор</button>
+                    {canOpenDispute && disputeFormId === id && (
+                      <form className="inline-form" onChange={() => setError('')} onSubmit={event => openDispute(event, rental)}>
+                        <h4>Открыть спор</h4>
+                        <label>Причина спора<textarea name="description" rows="3" required maxLength="4000" disabled={pending} /></label>
+                        <label>Ссылка на доказательства<input name="evidenceURI" placeholder="Необязательно" disabled={pending} /></label>
+                        <label>Возврат оплаты, ETH<input name="requestedRefund" inputMode="decimal" defaultValue="0" disabled={pending} /><small>Не больше {formatEther(rental.payment)} ETH</small></label>
+                        <label>Компенсация из залога, ETH<input name="requestedCompensation" inputMode="decimal" defaultValue="0" disabled={pending} /><small>Не больше {formatEther(rental.deposit)} ETH</small></label>
+                        <div className="card-actions">
+                          <button disabled={!canWrite}>Отправить спор</button>
+                          <button type="button" className="secondary" disabled={pending} onClick={() => setDisputeFormId(null)}>Отмена</button>
+                        </div>
                       </form>
                     )}
 
@@ -468,13 +491,22 @@ function App() {
                             {dispute.responseEvidenceURI && <p>Доказательства ответа: {dispute.responseEvidenceURI}</p>}
                           </>
                         )}
+                        {dispute.resolved && (
+                          <>
+                            <p><strong>Решение:</strong> {dispute.decision}</p>
+                            <p>Возврат оплаты: {formatEther(dispute.paymentRefund)} ETH</p>
+                            <p>Компенсация владельцу: {formatEther(dispute.ownerCompensation)} ETH</p>
+                            <p className="muted">Решено: {formatTime(dispute.resolvedAt)}</p>
+                          </>
+                        )}
                       </div>
                     )}
 
                     {canRespond && (
-                      <form className="inline-form" onSubmit={event => submitResponse(event, rental.id)}>
-                        <textarea name="response" rows="3" required placeholder="Ваш ответ на спор" disabled={pending} />
-                        <input name="responseEvidenceURI" placeholder="Ссылка на доказательства (необязательно)" disabled={pending} />
+                      <form className="inline-form" onChange={() => setError('')} onSubmit={event => submitResponse(event, rental.id)}>
+                        <h4>Ответить на спор</h4>
+                        <label>Ваш ответ<textarea name="response" rows="3" required maxLength="4000" disabled={pending} /></label>
+                        <label>Ссылка на доказательства<input name="responseEvidenceURI" placeholder="Необязательно" disabled={pending} /></label>
                         <button disabled={!canWrite}>Отправить ответ</button>
                       </form>
                     )}
@@ -495,18 +527,16 @@ function App() {
         {account && (isArbiter || isBackupArbiter) && disputes.length > 0 && (
           <section>
             <h2>Экран арбитра</h2>
-            <p>Споры, ожидающие решения. Резервный арбитр может решить спор после окончания срока рассмотрения.</p>
-            <div className="catalog">
+            <p className="muted">{isArbiter ? 'Вы основной арбитр.' : 'Вы резервный арбитр.'} Решение определяет возврат оплаты и распределение залога.</p>
+            <div className="catalog dispute-catalog">
               {disputes.map(item => {
                 const dispute = item.dispute
                 if (!dispute) return null
                 const id = String(item.id)
                 const legacy = isZeroAddress(dispute.openedBy)
                 const responseDeadline = dispute.responseDeadline ?? 0n
-                const canDecide = legacy
-                  ? isArbiter
-                  : (isArbiter && (dispute.responded || chainNow >= responseDeadline)) ||
-                    (isBackupArbiter && chainNow >= responseDeadline + reviewPeriod)
+                const canDecide = canDecideDispute(item, account, myData, chainNow)
+                const ownDispute = sameAddress(item.owner, account) || sameAddress(item.renter, account)
 
                 return (
                   <article className="card" key={id}>
@@ -514,10 +544,13 @@ function App() {
                     <p>Авто #{String(item.carId)}</p>
                     <p>Оплата: {formatEther(item.payment)} ETH</p>
                     <p>Залог: {formatEther(item.deposit)} ETH</p>
+                    {item.startedAt > 0n && <p className="muted">Начало аренды: {formatTime(item.startedAt)}</p>}
+                    {item.expectedReturnAt > 0n && <p className="muted">Вернуть до: {formatTime(item.expectedReturnAt)}</p>}
+                    {item.returnRequestedAt > 0n && <p className="muted">Возврат запрошен: {formatTime(item.returnRequestedAt)}</p>}
                     {legacy ? (
                       <form className="inline-form" onSubmit={event => resolveLegacy(event, item.id)}>
-                        <p>Спор без деталей. Доля залога арендатору (0–10000 bps):</p>
-                        <input name="bps" type="number" min="0" max="10000" step="1" defaultValue="10000" disabled={pending} />
+                        <p className="muted">Прежний спор без описания. Решение доступно основному арбитру.</p>
+                        <label>Доля залога арендатору (10000 = 100%)<input name="bps" type="number" min="0" max="10000" step="1" defaultValue="10000" disabled={pending} /></label>
                         <button disabled={!canWrite || !canDecide}>Решить спор</button>
                       </form>
                     ) : (
@@ -529,16 +562,23 @@ function App() {
                           <p>Запрошена компенсация: {formatEther(dispute.claim.requestedCompensation)} ETH</p>
                           <p>Ответ до: {formatTime(responseDeadline)}</p>
                           {dispute.responded && <p>Ответ: {dispute.response}</p>}
+                          {dispute.responseEvidenceURI && <p>Доказательства ответа: {dispute.responseEvidenceURI}</p>}
+                          <p className="muted">Резервный арбитр может принять решение с {formatTime(responseDeadline + reviewPeriod)}</p>
                         </div>
                         {canDecide ? (
-                          <form className="inline-form" onSubmit={event => resolveDetailed(event, item.id)}>
-                            <input name="paymentRefund" inputMode="decimal" defaultValue={formatEther(dispute.claim.requestedRefund)} placeholder="Возврат оплаты, ETH" disabled={pending} />
-                            <input name="ownerCompensation" inputMode="decimal" defaultValue={formatEther(dispute.claim.requestedCompensation)} placeholder="Компенсация из залога, ETH" disabled={pending} />
-                            <textarea name="decision" rows="3" required placeholder="Обоснование решения" disabled={pending} />
+                          <form className="inline-form" onChange={() => setError('')} onSubmit={event => resolveDetailed(event, item)}>
+                            <h4>Решение по спору</h4>
+                            <label>Возврат оплаты, ETH<input name="paymentRefund" inputMode="decimal" defaultValue={formatEther(dispute.claim.requestedRefund)} disabled={pending} /><small>Не больше {formatEther(item.payment)} ETH</small></label>
+                            <label>Компенсация владельцу, ETH<input name="ownerCompensation" inputMode="decimal" defaultValue={formatEther(dispute.claim.requestedCompensation)} disabled={pending} /><small>Не больше {formatEther(item.deposit)} ETH</small></label>
+                            <label>Обоснование решения<textarea name="decision" rows="3" required maxLength="4000" disabled={pending} /></label>
                             <button disabled={!canWrite}>Зафиксировать решение</button>
                           </form>
                         ) : (
-                          <p className="muted">Решение станет доступно после ответа второй стороны или окончания срока.</p>
+                          <p className="message" role="status">
+                            {ownDispute ? 'Вы участвуете в этой аренде и не можете решать спор.'
+                              : isBackupArbiter ? `Решение станет доступно ${formatTime(responseDeadline + reviewPeriod)}.`
+                              : `Дождитесь ответа второй стороны или ${formatTime(responseDeadline)}.`}
+                          </p>
                         )}
                       </>
                     )}

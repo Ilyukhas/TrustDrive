@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { bookingValue, createClient, errorMessage, getWriter, sameAddress, timeoutDeadline } from '../src/drive.js'
 import { parseCarDetails, photoUrl } from '../src/carDetails.js'
+import { rentalActions, canDecideDispute } from '../src/rentalRules.js'
+import { parseClaim, parseResponse, parseDecision } from '../src/disputeForm.js'
 
 test('Характеристики и фотографии проверяются до отправки', () => {
   const fields = new Map(Object.entries({
@@ -59,4 +61,83 @@ test('Технические подробности не попадают в с�
     'Не удалось выполнить операцию. Обновите страницу и попробуйте снова.',
   )
   assert.equal(errorMessage({ code: 'INSUFFICIENT_FUNDS' }), 'Недостаточно средств для оплаты и комиссии.')
+})
+
+const owner = '0x111'
+const renter = '0x222'
+const arbiter = '0x333'
+const rental = {
+  owner, renter, status: 1, handoverDeadline: 1000n, expectedReturnAt: 2000n,
+  returnRequestedAt: 0n, payment: 20n, deposit: 100n, dispute: null,
+}
+
+test('После срока передачи остаётся возврат денег вместо подтверждений', () => {
+  assert.equal(rentalActions(rental, owner, 999n).canConfirmHandover, true)
+  assert.equal(rentalActions(rental, owner, 1000n).canConfirmHandover, false)
+  assert.equal(rentalActions(rental, renter, 1000n).canClaimHandover, true)
+  const waiting = { ...rental, status: 7 }
+  assert.equal(rentalActions(waiting, renter, 999n).canConfirmReceipt, true)
+  assert.equal(rentalActions(waiting, renter, 1000n).canConfirmReceipt, false)
+  assert.equal(rentalActions(waiting, renter, 1000n).canClaimHandover, true)
+  assert.equal(rentalActions(waiting, arbiter, 1000n).canClaimHandover, false)
+})
+
+test('На границе возврата владелец теряет подтверждение и спор, арендатор получает таймаут', () => {
+  const returning = { ...rental, status: 3, returnRequestedAt: 1900n }
+  const deadline = 1900n + 86400n
+  assert.equal(rentalActions(returning, owner, deadline - 1n).canConfirmReturn, true)
+  assert.equal(rentalActions(returning, owner, deadline).canConfirmReturn, false)
+  assert.equal(rentalActions(returning, owner, deadline).canOpenDispute, false)
+  assert.equal(rentalActions(returning, renter, deadline).canClaimTimeout, true)
+  assert.equal(rentalActions(returning, owner, deadline).canClaimTimeout, false)
+  assert.equal(rentalActions(returning, owner, deadline + 999999n).canForceOverdue, false)
+  assert.equal(rentalActions(returning, renter, deadline + 999999n).overdue, false)
+})
+
+test('Принудительное завершение доступно владельцу только для активной просрочки', () => {
+  const active = { ...rental, status: 2 }
+  const deadline = 2000n + 72n * 3600n
+  assert.equal(rentalActions(active, owner, deadline - 1n).canForceOverdue, false)
+  assert.equal(rentalActions(active, owner, deadline).canForceOverdue, true)
+  assert.equal(rentalActions(active, renter, deadline).canForceOverdue, false)
+  for (const status of [0, 1, 3, 4, 5, 6, 7]) {
+    assert.equal(rentalActions({ ...rental, status }, owner, deadline).canForceOverdue, false)
+  }
+})
+
+test('Резервный арбитр ждёт срок и не может решать собственный спор', () => {
+  const item = { ...rental, dispute: { openedBy: renter, responseDeadline: 1000n, responded: false, resolved: false } }
+  const backup = { isArbiter: false, isBackupArbiter: true, reviewPeriod: 172800n }
+  assert.equal(canDecideDispute(item, arbiter, backup, 173799n), false)
+  assert.equal(canDecideDispute(item, arbiter, backup, 173800n), true)
+  assert.equal(canDecideDispute(item, renter, backup, 173800n), false)
+  assert.equal(canDecideDispute(item, owner, backup, 173800n), false)
+  assert.equal(canDecideDispute(item, arbiter, { ...backup, isArbiter: true }, 999n), false)
+  item.dispute.responded = true
+  assert.equal(canDecideDispute(item, arbiter, { ...backup, isArbiter: true }, 999n), true)
+  assert.equal(canDecideDispute(item, arbiter, backup, 999n), false)
+  item.dispute.resolved = true
+  assert.equal(canDecideDispute(item, arbiter, backup, 173800n), false)
+})
+
+test('Суммы проверяются до кошелька, ошибки остаются понятными пользователю', () => {
+  const fields = new Map(Object.entries({ description: 'Причина', evidenceURI: '', requestedRefund: '0,01', requestedCompensation: '' }))
+  const funds = { payment: 10000000000000000n, deposit: 100000000000000000n }
+  assert.equal(parseClaim(fields, funds).requestedRefund, funds.payment)
+  for (const value of ['-0.01', '0.02', 'abc', '1e-3']) {
+    fields.set('requestedRefund', value)
+    assert.throws(() => parseClaim(fields, funds), /сумм|Возврат/i)
+  }
+  fields.set('requestedRefund', '')
+  fields.set('evidenceURI', 'a'.repeat(1001))
+  assert.throws(() => parseClaim(fields, funds), /Ссылка/)
+  fields.set('evidenceURI', '')
+  fields.set('description', 'я'.repeat(2001))
+  assert.throws(() => parseClaim(fields, funds), /длинный/)
+  assert.throws(() => parseResponse(new Map([['response', '']])) , /Напишите/)
+  assert.throws(() => parseDecision(new Map([['decision', '']]), funds), /обоснование/)
+  const decision = new Map([['decision', 'Рассмотрено'], ['paymentRefund', '0.01'], ['ownerCompensation', '0.1']])
+  assert.equal(parseDecision(decision, funds).ownerCompensation, funds.deposit)
+  decision.set('ownerCompensation', '0.11')
+  assert.throws(() => parseDecision(decision, funds), /Компенсация/)
 })
