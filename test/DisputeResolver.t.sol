@@ -33,6 +33,8 @@ contract DisputeResolverTest is Test {
     function openClaim(address opener) private {
         vm.prank(owner);
         escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
         vm.prank(opener);
         escrow.openDisputeWithDetails(0, claim());
     }
@@ -256,6 +258,18 @@ contract DisputeResolverTest is Test {
         respond(owner);
         decide(2 ether, 0);
         assertEq(escrow.balances(renter), 5 ether);
+    }
+
+    function test_OwnerCanDisputeWhileWaitingForReceipt() public {
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.prank(owner);
+        escrow.openDisputeWithDetails(0, claim());
+        respond(renter);
+        decide(2 ether, 1 ether);
+        assertEq(escrow.balances(owner), 1 ether);
+        assertEq(escrow.balances(renter), 4 ether);
+        assertFalse(escrow.carBusy(0));
     }
 
     function test_OptionalEvidenceCanBeEmpty() public {
