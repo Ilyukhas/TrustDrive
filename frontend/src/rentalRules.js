@@ -28,7 +28,7 @@ export function rentalActions(rental, account, now) {
     canConfirmReturn: owner && returning && !returnExpired && returnReady,
     canClaimTimeout: renter && returnExpired && returnReady,
     canForceOverdue: owner && active && rental.expectedReturnAt > 0n && now >= rental.expectedReturnAt + 72n * 3600n,
-    canOpenDispute: party && (booked || waiting || active || (returning && (!returnExpired || (needsReport && !returnReady)))),
+    canOpenDispute: party && (active || (returning && (!returnExpired || (needsReport && !returnReady)))),
     awaitingCarReturn: needsReport && rental.status === 4 && rental.expectedReturnAt > 0n && !rental.vehicleReturned,
     canRespond: (owner || renter) && rental.status === 6 && Boolean(dispute) &&
       !/^0x0+$/i.test(dispute.openedBy) && !sameAddress(dispute.openedBy, account) &&

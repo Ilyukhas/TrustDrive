@@ -252,27 +252,26 @@ contract DisputeResolverTest is Test {
         escrow.getDisputeTerms(99);
     }
 
-    function test_DisputeBeforeHandoverCanRefundEverything() public {
+    function test_DetailedDisputeRejectedBeforeHandover() public {
         vm.prank(renter);
+        vm.expectRevert();
         escrow.openDisputeWithDetails(0, claim());
-        respond(owner);
-        decide(2 ether, 0);
-        assertEq(escrow.balances(renter), 5 ether);
+        assertEq(resolver.getDispute(0).openedBy, address(0));
     }
 
-    function test_OwnerCanDisputeWhileWaitingForReceipt() public {
+    function test_OwnerCannotDisputeWhileWaitingForReceipt() public {
         vm.prank(owner);
         escrow.confirmHandover(0);
         vm.prank(owner);
+        vm.expectRevert();
         escrow.openDisputeWithDetails(0, claim());
-        respond(renter);
-        decide(2 ether, 1 ether);
-        assertEq(escrow.balances(owner), 1 ether);
-        assertEq(escrow.balances(renter), 4 ether);
-        assertFalse(escrow.carBusy(0));
     }
 
     function test_OptionalEvidenceCanBeEmpty() public {
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
         DisputeResolver.Claim memory data = claim();
         data.evidenceURI = "";
         vm.prank(owner);

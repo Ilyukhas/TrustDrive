@@ -41,6 +41,10 @@ contract DisputeCardTest is Test {
         vm.deal(renter, 20 ether);
         vm.prank(renter);
         escrow.bookCar{value: 5 ether}(0, 2);
+        vm.prank(owner);
+        escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
     }
 
     function claim() private pure returns (DisputeResolver.Claim memory) {
@@ -60,10 +64,6 @@ contract DisputeCardTest is Test {
     }
 
     function test_FullCardContainsCarPartiesTermsAndHistory() public {
-        vm.prank(owner);
-        escrow.confirmHandover(0);
-        vm.prank(renter);
-        escrow.confirmReceipt(0);
         vm.warp(10 days + 10);
         vm.prank(renter);
         escrow.requestReturn(0);
@@ -142,7 +142,7 @@ contract DisputeCardTest is Test {
         assertEq(resolver.getDispute(0).openedBy, address(0));
         assertEq(resolver.getDisputeInfo(0).openedAt, 0);
         (,,,,,, RentalEscrow.Status status) = escrow.rentals(0);
-        assertEq(uint256(status), uint256(RentalEscrow.Status.Booked));
+        assertEq(uint256(status), uint256(RentalEscrow.Status.Active));
         assertTrue(escrow.carBusy(0));
     }
 

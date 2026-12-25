@@ -190,18 +190,14 @@ contract HandoverCancellationTest is Test {
         checkRefund();
     }
 
-    function test_DisputeBlocksHandoverRefund() public {
+    function test_DisputeCannotBlockHandoverRefund() public {
         confirmHandover();
         vm.prank(owner);
+        vm.expectRevert();
         escrow.openDispute(0);
         vm.warp(11 days);
         vm.prank(renter);
-        vm.expectRevert();
         escrow.claimHandoverTimeout(0);
-        assertTrue(escrow.carBusy(0));
-        assertEq(escrow.balances(renter), 0);
-        vm.prank(arbiter);
-        resolver.resolveDispute(0, 10000);
         assertEq(escrow.balances(renter), 5 ether);
     }
 

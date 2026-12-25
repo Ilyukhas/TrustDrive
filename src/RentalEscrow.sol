@@ -283,8 +283,7 @@ contract RentalEscrow is IRentalEscrow {
         );
         Status status = rental.status;
         require(
-            status == Status.Booked || status == Status.AwaitingReceipt || status == Status.Active
-                || status == Status.ReturnRequested,
+            status == Status.Active || status == Status.ReturnRequested,
             unicode"В этом статусе нельзя открыть спор"
         );
         if (

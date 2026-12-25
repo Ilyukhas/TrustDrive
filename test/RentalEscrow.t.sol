@@ -150,20 +150,17 @@ contract RentalEscrowTest is Test {
         assertEq(escrow.balances(renter), 0);
     }
 
-    function test_RenterCanDisputeBeforeReceipt() public {
+    function test_DisputeRejectedBeforeReceipt() public {
         book();
         vm.prank(owner);
         escrow.confirmHandover(0);
         vm.prank(renter);
+        vm.expectRevert();
         escrow.openDispute(0);
         vm.prank(renter);
-        vm.expectRevert();
         escrow.confirmReceipt(0);
-        vm.prank(arbiter);
-        resolver.resolveDispute(0, 10000);
-        assertEq(escrow.balances(renter), 5 ether);
-        assertEq(escrow.balances(owner), 0);
-        assertFalse(escrow.carBusy(0));
+        vm.prank(renter);
+        escrow.openDispute(0);
     }
 
     function test_DisputeLocksRentalUntilArbiterResolves() public {
@@ -194,7 +191,7 @@ contract RentalEscrowTest is Test {
     }
 
     function test_DisputePermissions() public {
-        book();
+        requestCarReturn();
         vm.prank(stranger);
         vm.expectRevert();
         escrow.openDispute(0);
@@ -213,14 +210,15 @@ contract RentalEscrowTest is Test {
         escrow.setDisputeResolver(resolver);
     }
 
-    function test_DisputeBeforeHandoverRefundsPayment() public {
+    function test_DisputeRejectedBeforeHandover() public {
         book();
         vm.prank(renter);
+        vm.expectRevert();
         escrow.openDispute(0);
-        vm.prank(arbiter);
-        resolver.resolveDispute(0, 0);
-        assertEq(escrow.balances(renter), 2 ether);
-        assertEq(escrow.balances(owner), 3 ether);
+        vm.prank(owner);
+        vm.expectRevert();
+        escrow.openDispute(0);
+        assertEq(escrow.balances(renter), 0);
     }
 
     function test_DisputeWhileActive() public {

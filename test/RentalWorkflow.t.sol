@@ -195,6 +195,7 @@ contract RentalWorkflowTest is Test {
     }
 
     function test_PreviewMatchesActualPayoutWithoutChangingState() public {
+        start();
         open(0);
         DisputeResolver.PayoutPreview memory preview = resolver.previewDecision(0, 1 ether, 0.5 ether);
         assertEq(preview.renterPayment, 1 ether);
@@ -210,12 +211,13 @@ contract RentalWorkflowTest is Test {
         resolver.resolveDisputeWithAmounts(0, 1 ether, 0.5 ether, unicode"Решение");
         assertEq(escrow.balances(renter), preview.renterTotal);
         assertEq(escrow.balances(owner), preview.ownerTotal);
-        assertFalse(escrow.carBusy(0));
+        assertTrue(escrow.carBusy(0));
         vm.expectRevert();
         resolver.previewDecision(0, 0, 0);
     }
 
     function test_PreviewTypesAndAmountBounds() public {
+        start();
         open(0);
         assertEq(uint256(resolver.previewDecision(0, 0, 0).decisionType), 0);
         assertEq(uint256(resolver.previewDecision(0, 1 ether, 0).decisionType), 1);
@@ -230,6 +232,7 @@ contract RentalWorkflowTest is Test {
     }
 
     function test_QueuesAndHistoryFollowDeadlinesAndDecisions() public {
+        start();
         open(0);
         (uint256[] memory ids, uint256 cursor) =
             resolver.getDisputePage(DisputeResolver.Queue.WaitingForResponse, 0, 10);
@@ -268,12 +271,22 @@ contract RentalWorkflowTest is Test {
     }
 
     function test_QueuePagesDoNotSkipOrRepeatDisputes() public {
+        start();
         open(0);
         for (uint256 i = 1; i < 3; i++) {
             vm.prank(owner);
             registry.listCar("Other", 1 ether, 3 ether);
             vm.prank(renter);
             escrow.bookCar{value: 5 ether}(i, 2);
+            string[] memory photos = new string[](0);
+            vm.prank(owner);
+            condition.recordCondition(i, VehicleCondition.Stage.Handover, 10000, 80, "", photos);
+            vm.prank(renter);
+            condition.confirmCondition(i, VehicleCondition.Stage.Handover);
+            vm.prank(owner);
+            escrow.confirmHandover(i);
+            vm.prank(renter);
+            escrow.confirmReceipt(i);
             open(i);
         }
         (uint256[] memory ids, uint256 cursor) = resolver.getDisputePage(DisputeResolver.Queue.All, 0, 2);
