@@ -958,3 +958,39 @@ nav.tabs a[aria-current="page"] {
 
 main > section,
 main > div > section { margin-top: 32px; }
+
+/*светлый стиль*/
+:root {
+    color-scheme: light;
+}
+
+body {
+    background: #f8fafc;
+    animation: none;
+}
+
+header,
+.card,
+.listing-form,
+.filters {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.card:hover {
+    transform: none;
+    background: #ffffff;
+}
+
+.withdraw {
+    background: #ffffff;
+    color: #0f172a;
+    border: 1px solid #e2e8f0;
+    box-shadow: var(--shadow-md);
+}
+
+.withdraw p {
+    color: #0f172a;
+}
