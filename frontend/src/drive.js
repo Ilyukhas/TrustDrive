@@ -18,13 +18,22 @@ export const escrowAbi = [
   'function balances(address) view returns (uint256)',
   'function rentals(uint256) view returns (uint256 carId,address owner,address renter,uint256 daysCount,uint256 payment,uint256 deposit,uint8 status)',
   'function returnRequestedAt(uint256) view returns (uint256)',
+  'function bookedAt(uint256) view returns (uint256)',
+  'function handoverDeadline(uint256) view returns (uint256)',
+  'function startedAt(uint256) view returns (uint256)',
+  'function expectedReturnAt(uint256) view returns (uint256)',
   'function bookCar(uint256,uint256) payable returns (uint256)',
   'function cancelBooking(uint256)',
+  'function rejectBooking(uint256)',
+  'function claimHandoverTimeout(uint256)',
   'function confirmHandover(uint256)',
+  'function confirmReceipt(uint256)',
   'function requestReturn(uint256)',
   'function claimReturnTimeout(uint256)',
   'function confirmReturn(uint256)',
+  'function forceOverdueReturn(uint256)',
   'function openDispute(uint256)',
+  'function openDisputeWithDetails(uint256,(string description,string evidenceURI,uint256 requestedRefund,uint256 requestedCompensation))',
   'function resolveDispute(uint256,uint256)',
   'function withdraw()',
 ]
@@ -32,7 +41,12 @@ export const escrowAbi = [
 export const disputeResolverAbi = [
   'function escrow() view returns (address)',
   'function arbiter() view returns (address)',
+  'function backupArbiter() view returns (address)',
+  'function REVIEW_PERIOD() view returns (uint256)',
   'function resolveDispute(uint256,uint256)',
+  'function resolveDisputeWithAmounts(uint256,uint256,uint256,string)',
+  'function submitResponse(uint256,string,string)',
+  'function getDispute(uint256) view returns (tuple(address openedBy,uint256 responseDeadline,tuple(string description,string evidenceURI,uint256 requestedRefund,uint256 requestedCompensation) claim,string response,string responseEvidenceURI,bool responded,bool resolved,string decision,uint256 paymentRefund,uint256 ownerCompensation,uint256 resolvedAt))',
 ]
 
 export const sameAddress = (a, b) => Boolean(a && b && a.toLowerCase() === b.toLowerCase())
@@ -44,9 +58,7 @@ export function errorMessage(error) {
 }
 
 export function createClient(config) {
-  if (!isAddress(config.registry) || !isAddress(config.escrow)) {
-    throw new Error()
-  }
+  if (!isAddress(config.registry) || !isAddress(config.escrow)) throw new Error()
   const provider = new JsonRpcProvider(config.rpcUrl, undefined, { cacheTimeout: -1 })
   const disputeResolver = isAddress(config.disputeResolver || '')
       ? new Contract(config.disputeResolver, disputeResolverAbi, provider)
@@ -67,11 +79,27 @@ export async function loadSnapshot(client, account) {
   const codes = await Promise.all([provider.getCode(config.registry), provider.getCode(config.escrow)])
   if (codes.some(code => code === '0x')) throw new Error()
   if (!sameAddress(await escrow.registry(), config.registry)) throw new Error()
+
+  const latest = await provider.getBlock('latest')
+  const chainTimestamp = BigInt(latest?.timestamp ?? Math.floor(Date.now() / 1000))
+
+  let arbiterAddr = null
+  let backupAddr = null
+  let reviewPeriod = 0n
+  if (client.disputeResolver) {
+    try { arbiterAddr = await client.disputeResolver.arbiter() } catch {/* */}
+    try { backupAddr = await client.disputeResolver.backupArbiter() } catch {/* */}
+    try { reviewPeriod = await client.disputeResolver.REVIEW_PERIOD() } catch {/* */}
+  }
+  const isArbiter = Boolean(account && arbiterAddr && sameAddress(account, arbiterAddr))
+  const isBackupArbiter = Boolean(account && backupAddr && backupAddr !== '0x0000000000000000000000000000000000000000' && sameAddress(account, backupAddr))
+
   const [carCount, rentalCount, balance] = await Promise.all([
     registry.nextCarId(),
     escrow.nextRentalId(),
     account ? escrow.balances(account) : 0n,
   ])
+
   const cars = []
   let supportsDetails = true
   try {
@@ -103,19 +131,47 @@ export async function loadSnapshot(client, account) {
       })
     }
   }
+
   const rentals = []
   const disputes = []
-  const isArbiter = account && client.disputeResolver && sameAddress(account, await client.disputeResolver.arbiter())
   for (let id = 0n; id < rentalCount; id++) {
-    const rental = await escrow.rentals(id)
-    if (isArbiter && rental.status === 6n) disputes.push({ id, carId: rental.carId, payment: rental.payment, deposit: rental.deposit })
-    if (sameAddress(rental.owner, account) || sameAddress(rental.renter, account)) {
-      let returnRequestedAt
+    const [rental, booked, handover, started, expected] = await Promise.all([
+      escrow.rentals(id),
+      escrow.bookedAt(id),
+      escrow.handoverDeadline(id),
+      escrow.startedAt(id),
+      escrow.expectedReturnAt(id),
+    ])
+    let returnRequestedAt = 0n
+    try { returnRequestedAt = await escrow.returnRequestedAt(id) } catch {/* */}
+
+    let dispute = null
+    if (Number(rental.status) === 6 && client.disputeResolver) {
       try {
-        returnRequestedAt = await escrow.returnRequestedAt(id)
-      } catch {
-        returnRequestedAt = 0n
-      }
+        const raw = await client.disputeResolver.getDispute(id)
+        dispute = {
+          openedBy: raw.openedBy,
+          responseDeadline: raw.responseDeadline,
+          claim: {
+            description: raw.claim.description,
+            evidenceURI: raw.claim.evidenceURI,
+            requestedRefund: raw.claim.requestedRefund,
+            requestedCompensation: raw.claim.requestedCompensation,
+          },
+          response: raw.response,
+          responseEvidenceURI: raw.responseEvidenceURI,
+          responded: raw.responded,
+          resolved: raw.resolved,
+          decision: raw.decision,
+          paymentRefund: raw.paymentRefund,
+          ownerCompensation: raw.ownerCompensation,
+          resolvedAt: raw.resolvedAt,
+        }
+      } catch {/* */}
+    }
+
+    const isParty = sameAddress(rental.owner, account) || sameAddress(rental.renter, account)
+    if (isParty) {
       rentals.push({
         id,
         carId: rental.carId,
@@ -125,11 +181,40 @@ export async function loadSnapshot(client, account) {
         payment: rental.payment,
         deposit: rental.deposit,
         status: Number(rental.status),
+        bookedAt: booked,
+        handoverDeadline: handover,
+        startedAt: started,
+        expectedReturnAt: expected,
         returnRequestedAt,
+        dispute,
+      })
+    }
+    if (Number(rental.status) === 6 && (isArbiter || isBackupArbiter)) {
+      disputes.push({
+        id,
+        carId: rental.carId,
+        owner: rental.owner,
+        renter: rental.renter,
+        payment: rental.payment,
+        deposit: rental.deposit,
+        dispute,
       })
     }
   }
-  return { cars, rentals, balance, disputes, supportsDetails }
+
+  return {
+    cars,
+    rentals,
+    balance,
+    disputes,
+    supportsDetails,
+    chainTimestamp,
+    isArbiter,
+    isBackupArbiter,
+    reviewPeriod,
+    arbiterAddr,
+    backupAddr,
+  }
 }
 
 export async function getWriter(client, ethereum, account) {

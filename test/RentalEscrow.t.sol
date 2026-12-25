@@ -16,6 +16,10 @@ contract RejectingRenter {
         escrow.bookCar{value: msg.value}(0, 2);
     }
 
+    function confirmReceipt() external {
+        escrow.confirmReceipt(0);
+    }
+
     function requestReturn() external {
         escrow.requestReturn(0);
     }
@@ -53,6 +57,8 @@ contract RentalEscrowTest is Test {
         book();
         vm.prank(owner);
         escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
         vm.prank(renter);
         escrow.requestReturn(0);
     }
@@ -126,6 +132,8 @@ contract RentalEscrowTest is Test {
         vm.expectEmit(true, true, true, false, address(escrow));
         emit RentalEscrow.AccessGranted(0, 0, renter);
         escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
         vm.prank(owner);
         escrow.openDispute(0);
         vm.prank(arbiter);
@@ -337,6 +345,8 @@ contract RentalEscrowTest is Test {
         vm.stopPrank();
         vm.prank(owner);
         escrow.confirmHandover(0);
+        vm.prank(renter);
+        escrow.confirmReceipt(0);
         vm.prank(stranger);
         vm.expectRevert();
         escrow.requestReturn(0);
@@ -386,6 +396,7 @@ contract RentalEscrowTest is Test {
         rejecting.book{value: 5 ether}();
         vm.prank(owner);
         escrow.confirmHandover(0);
+        rejecting.confirmReceipt();
         rejecting.requestReturn();
         vm.prank(owner);
         escrow.confirmReturn(0);

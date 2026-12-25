@@ -32,18 +32,34 @@ contract DisputeResolver {
     }
 
     mapping(uint256 => Dispute) private disputes;
+
     uint256 public constant RESPONSE_PERIOD = 24 hours;
+    uint256 public constant REVIEW_PERIOD = 48 hours;
+
     event DisputeFiled(uint256 indexed rentalId, address indexed openedBy, uint256 responseDeadline);
     event ResponseSubmitted(uint256 indexed rentalId, address indexed author);
     event DecisionRecorded(uint256 indexed rentalId, uint256 paymentRefund, uint256 ownerCompensation);
+    event BackupArbiterSet(address indexed backupArbiter);
+
     IRentalEscrow public immutable escrow;
     address public immutable arbiter;
+    address public backupArbiter;
+    address private immutable deployer;
 
     constructor(IRentalEscrow escrow_, address arbiter_) {
         require(address(escrow_) != address(0));
         require(arbiter_ != address(0));
         escrow = escrow_;
         arbiter = arbiter_;
+        deployer = msg.sender;
+    }
+
+    function setBackupArbiter(address backup_) external {
+        require(msg.sender == deployer || msg.sender == arbiter);
+        require(backup_ != address(0));
+        require(backup_ != arbiter && backup_ != address(escrow));
+        backupArbiter = backup_;
+        emit BackupArbiterSet(backup_);
     }
 
     function resolveDispute(uint256 rentalId, uint256 renterBps) external {
@@ -105,8 +121,14 @@ contract DisputeResolver {
         uint256 ownerCompensation,
         string calldata decision
     ) external {
-        require(msg.sender == arbiter);
         Dispute storage dispute = disputes[rentalId];
+        require(
+            msg.sender == arbiter
+                || (msg.sender == backupArbiter
+                    && backupArbiter != address(0)
+                    && block.timestamp >= dispute.responseDeadline + REVIEW_PERIOD),
+            unicode"Только арбитр или резервный арбитр после истечения срока"
+        );
         require(dispute.openedBy != address(0) && !dispute.resolved, unicode"Нет открытого спора");
         require(
             dispute.responded || block.timestamp >= dispute.responseDeadline,

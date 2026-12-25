@@ -7,14 +7,15 @@ import {DisputeResolver} from "../src/DisputeResolver.sol";
 
 contract Deploy is Script {
     function run() external returns (CarRegistry registry, RentalEscrow escrow, DisputeResolver resolver) {
-        //по умолчанию арбитр — 3-й аккаунт Anvil
         address arbiter = vm.envOr("ARBITER_ADDRESS", address(0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC));
+        address backup = vm.envOr("BACKUP_ARBITER_ADDRESS", address(0x90F79bf6EB2c4f870365E785982E1f101E93b906));
 
         vm.startBroadcast();
         registry = new CarRegistry();
         escrow = new RentalEscrow(registry);
         resolver = new DisputeResolver(escrow, arbiter);
         escrow.setDisputeResolver(resolver);
+        resolver.setBackupArbiter(backup);
         vm.stopBroadcast();
     }
 }

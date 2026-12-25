@@ -78,6 +78,7 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
   // Полный цикл + таймаут
   await send(renterWriter.escrow.bookCar(0, 2, { value: bookingValue(snapshot.cars[0], '2') }))
   await send(ownerWriter.escrow.confirmHandover(1))
+  await send(renterWriter.escrow.confirmReceipt(1))
   await send(renterWriter.escrow.requestReturn(1))
   await provider.send('evm_increaseTime', [86400])
   await provider.send('evm_mine', [])
@@ -88,6 +89,7 @@ test('client performs rental lifecycle against real Foundry contracts in Anvil',
 
   await send(renterWriter.escrow.bookCar(0, 2, { value: bookingValue(snapshot.cars[0], '2') }))
   await send(ownerWriter.escrow.confirmHandover(2))
+  await send(renterWriter.escrow.confirmReceipt(2))
   await send(renterWriter.escrow.openDispute(2))
   const arbiterView = await loadSnapshot(client, arbiterAddress)
   assert.equal(arbiterView.rentals.length, 0)
