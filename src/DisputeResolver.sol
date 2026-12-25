@@ -10,6 +10,29 @@ interface IRentalEscrow {
 }
 
 contract DisputeResolver {
+    enum Category {
+        Other,
+        NotDelivered,
+        NotAsDescribed,
+        Damage,
+        LateReturn,
+        NotReturned
+    }
+
+    struct Evidence {
+        string uri;
+        string description;
+    }
+
+    struct DisputeInfo {
+        Category category;
+        uint256 openedAt;
+        uint256 respondedAt;
+        address decidedBy;
+        Evidence[] claimEvidence;
+        Evidence[] responseEvidence;
+    }
+
     struct Claim {
         string description;
         string evidenceURI;
@@ -32,14 +55,18 @@ contract DisputeResolver {
     }
 
     mapping(uint256 => Dispute) private disputes;
+    mapping(uint256 => DisputeInfo) private disputeInfo;
 
     uint256 public constant RESPONSE_PERIOD = 24 hours;
     uint256 public constant REVIEW_PERIOD = 48 hours;
+    uint256 public constant MAX_EVIDENCE = 5;
 
     event DisputeFiled(uint256 indexed rentalId, address indexed openedBy, uint256 responseDeadline);
     event ResponseSubmitted(uint256 indexed rentalId, address indexed author);
     event DecisionRecorded(uint256 indexed rentalId, uint256 paymentRefund, uint256 ownerCompensation);
     event BackupArbiterSet(address indexed backupArbiter);
+    event CategoryAssigned(uint256 indexed rentalId, Category category);
+    event EvidenceSubmitted(uint256 indexed rentalId, address indexed author, string uri, string description);
 
     IRentalEscrow public immutable escrow;
     address public immutable arbiter;
@@ -69,6 +96,21 @@ contract DisputeResolver {
     }
 
     function registerDispute(uint256 rentalId, address openedBy, Claim calldata claim) external {
+        _registerDispute(rentalId, openedBy, claim, Category.Other);
+    }
+
+    function registerDisputeWithEvidence(
+        uint256 rentalId,
+        address openedBy,
+        Claim calldata claim,
+        Category category,
+        Evidence[] calldata evidence
+    ) external {
+        _registerDispute(rentalId, openedBy, claim, category);
+        _saveEvidence(rentalId, disputeInfo[rentalId].claimEvidence, evidence, openedBy);
+    }
+
+    function _registerDispute(uint256 rentalId, address openedBy, Claim calldata claim, Category category) private {
         require(msg.sender == address(escrow));
         require(disputes[rentalId].openedBy == address(0));
         (address owner, address renter, uint256 payment, uint256 deposit) = escrow.getDisputeTerms(rentalId);
@@ -90,10 +132,28 @@ contract DisputeResolver {
         dispute.openedBy = openedBy;
         dispute.responseDeadline = block.timestamp + RESPONSE_PERIOD;
         dispute.claim = claim;
+        DisputeInfo storage info = disputeInfo[rentalId];
+        info.category = category;
+        info.openedAt = block.timestamp;
+        if (bytes(claim.evidenceURI).length > 0) {
+            _addEvidence(rentalId, info.claimEvidence, claim.evidenceURI, "", openedBy);
+        }
         emit DisputeFiled(rentalId, openedBy, dispute.responseDeadline);
+        emit CategoryAssigned(rentalId, category);
     }
 
     function submitResponse(uint256 rentalId, string calldata response, string calldata evidenceURI) external {
+        _submitResponse(rentalId, response, evidenceURI);
+    }
+
+    function submitResponseWithEvidence(uint256 rentalId, string calldata response, Evidence[] calldata evidence)
+        external
+    {
+        _submitResponse(rentalId, response, "");
+        _saveEvidence(rentalId, disputeInfo[rentalId].responseEvidence, evidence, msg.sender);
+    }
+
+    function _submitResponse(uint256 rentalId, string calldata response, string memory evidenceURI) private {
         Dispute storage dispute = disputes[rentalId];
         require(dispute.openedBy != address(0) && !dispute.resolved, unicode"Нет открытого спора");
         (address owner, address renter,,) = escrow.getDisputeTerms(rentalId);
@@ -112,6 +172,11 @@ contract DisputeResolver {
         dispute.response = response;
         dispute.responseEvidenceURI = evidenceURI;
         dispute.responded = true;
+        DisputeInfo storage info = disputeInfo[rentalId];
+        info.respondedAt = block.timestamp;
+        if (bytes(evidenceURI).length > 0) {
+            _addEvidence(rentalId, info.responseEvidence, evidenceURI, "", msg.sender);
+        }
         emit ResponseSubmitted(rentalId, msg.sender);
     }
 
@@ -149,11 +214,47 @@ contract DisputeResolver {
         dispute.paymentRefund = paymentRefund;
         dispute.ownerCompensation = ownerCompensation;
         dispute.resolvedAt = block.timestamp;
+        disputeInfo[rentalId].decidedBy = msg.sender;
         escrow.settleDispute(rentalId, paymentRefund, ownerCompensation);
         emit DecisionRecorded(rentalId, paymentRefund, ownerCompensation);
     }
 
     function getDispute(uint256 rentalId) external view returns (Dispute memory) {
         return disputes[rentalId];
+    }
+
+    function getDisputeInfo(uint256 rentalId) external view returns (DisputeInfo memory) {
+        return disputeInfo[rentalId];
+    }
+
+    function _saveEvidence(uint256 rentalId, Evidence[] storage saved, Evidence[] calldata evidence, address author)
+        private
+    {
+        require(
+            saved.length + evidence.length <= MAX_EVIDENCE,
+            unicode"Можно приложить не больше пяти доказательств"
+        );
+        for (uint256 i = 0; i < evidence.length; i++) {
+            _addEvidence(rentalId, saved, evidence[i].uri, evidence[i].description, author);
+        }
+    }
+
+    function _addEvidence(
+        uint256 rentalId,
+        Evidence[] storage saved,
+        string memory uri,
+        string memory description,
+        address author
+    ) private {
+        require(
+            bytes(uri).length > 0 && bytes(uri).length <= 1000,
+            unicode"Проверьте ссылку на доказательство"
+        );
+        require(
+            bytes(description).length <= 500,
+            unicode"Описание доказательства слишком длинное"
+        );
+        saved.push(Evidence(uri, description));
+        emit EvidenceSubmitted(rentalId, author, uri, description);
     }
 }

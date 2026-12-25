@@ -4,6 +4,7 @@ import {Script} from "forge-std/Script.sol";
 import {CarRegistry} from "../src/CarRegistry.sol";
 import {RentalEscrow} from "../src/RentalEscrow.sol";
 import {DisputeResolver} from "../src/DisputeResolver.sol";
+import {DisputeView} from "../src/DisputeView.sol";
 
 contract Deploy is Script {
     function run() external returns (CarRegistry registry, RentalEscrow escrow, DisputeResolver resolver) {
@@ -16,6 +17,7 @@ contract Deploy is Script {
         resolver = new DisputeResolver(escrow, arbiter);
         escrow.setDisputeResolver(resolver);
         resolver.setBackupArbiter(backup);
+        new DisputeView(escrow);
         vm.stopBroadcast();
     }
 }

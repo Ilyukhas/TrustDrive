@@ -237,6 +237,16 @@ contract RentalEscrow is IRentalEscrow {
         disputeResolver.registerDispute(rentalId, msg.sender, claim);
     }
 
+    function openDisputeWithEvidence(
+        uint256 rentalId,
+        DisputeResolver.Claim calldata claim,
+        DisputeResolver.Category category,
+        DisputeResolver.Evidence[] calldata evidence
+    ) external {
+        _openDispute(rentalId);
+        disputeResolver.registerDisputeWithEvidence(rentalId, msg.sender, claim, category, evidence);
+    }
+
     function _openDispute(uint256 rentalId) private {
         Rental storage rental = rentals[rentalId];
         require(msg.sender == rental.owner || msg.sender == rental.renter);
