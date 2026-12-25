@@ -24,10 +24,6 @@ export default function CarFormFields({ disabled }) {
       <label className="form-wide">Описание и условия
         <textarea name="description" rows="4" maxLength={2000} placeholder="Состояние автомобиля, место передачи и условия аренды" disabled={disabled} />
       </label>
-      <label className="form-wide">Ссылки на фотографии
-        <textarea name="photos" rows="3" placeholder="https://example.com/car.jpg" aria-describedby="photo-help" disabled={disabled} />
-        <span id="photo-help" className="muted">До пяти прямых ссылок на изображения, по одной на строке.</span>
-      </label>
     </>
   )
 }

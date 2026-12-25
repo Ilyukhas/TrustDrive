@@ -41,6 +41,13 @@ export function parseResponse(fields) {
   }
 }
 
+export function parseAmounts(refund, compensation, rental) {
+  return {
+    paymentRefund: amount(refund.trim(), rental.payment, 'Возврат должен быть от нуля до суммы оплаты аренды.'),
+    ownerCompensation: amount(compensation.trim(), rental.deposit, 'Компенсация должна быть от нуля до суммы залога.'),
+  }
+}
+
 export function parseDecision(fields, rental) {
   return {
     paymentRefund: amount(text(fields, 'paymentRefund'), rental.payment, 'Возврат должен быть от нуля до суммы оплаты аренды.'),
