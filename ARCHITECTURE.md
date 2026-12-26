@@ -123,13 +123,13 @@ stateDiagram-v2
     [*] --> Booked : bookCar
     Booked --> AwaitingReceipt : confirmHandover
     Booked --> Cancelled : cancelBooking, rejectBooking, claimHandoverTimeout
-    AwaitingReceipt --> Cancelled : claimHandoverTimeout
+    AwaitingReceipt --> Cancelled : claimHandoverTimeout (любая сторона)
     AwaitingReceipt --> Active : confirmReceipt
     Active --> ReturnRequested : requestReturn
     Active --> Completed : forceOverdueReturn
     ReturnRequested --> Completed : confirmReturn, claimReturnTimeout
-    Active --> Disputed : openDispute
-    ReturnRequested --> Disputed : openDispute
+    Active --> Disputed : openDisputeWithDetails, openDisputeWithEvidence
+    ReturnRequested --> Disputed : openDisputeWithDetails, openDisputeWithEvidence
     Disputed --> Completed : решение арбитра
     Cancelled --> [*]
     Completed --> [*]
