@@ -110,6 +110,16 @@ test('После срока передачи остаётся возврат д�
   assert.equal(rentalActions(waiting, renter, 1000n).canConfirmReceipt, false)
   assert.equal(rentalActions(waiting, renter, 1000n).canClaimHandover, true)
   assert.equal(rentalActions(waiting, arbiter, 1000n).canClaimHandover, false)
+  assert.equal(rentalActions(waiting, owner, 1000n).canClaimHandover, true)
+})
+
+test('Срок возврата отсчитывается от позднего согласования акта', () => {
+  const returnReport = { ownerConfirmed: true, renterConfirmed: true, confirmedAt: 200000n }
+  const late = { ...rental, status: 3, returnRequestedAt: 1900n, requiresCondition: true, returnReport }
+  assert.equal(rentalActions(late, renter, 200001n).canClaimTimeout, false)
+  assert.equal(rentalActions(late, owner, 200001n).canConfirmReturn, true)
+  assert.equal(rentalActions(late, owner, 200001n).canOpenDispute, true)
+  assert.equal(rentalActions(late, renter, 286400n).canClaimTimeout, true)
 })
 
 test('На границе возврата владелец теряет подтверждение и спор, арендатор получает таймаут', () => {

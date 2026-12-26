@@ -103,17 +103,17 @@ export default function RentalCard({ rental, account, now, arbiter, hasResolver,
       {rental.startedAt > 0n && <p className="muted">Передан и принят: {formatTime(rental.startedAt)}</p>}
       {rental.expectedReturnAt > 0n && <p className="muted">Вернуть до: {formatTime(rental.expectedReturnAt)}</p>}
       {rental.returnRequestedAt > 0n && <p className="muted">Возврат запрошен: {formatTime(rental.returnRequestedAt)}{lateReturn && ' · с просрочкой'}</p>}
-      {returning && <p className="muted">Подтвердить возврат до: {formatTime(returnDeadline)}</p>}
+      {returning && (!requiresCondition || isAgreed(returnReport)) && <p className="muted">Подтвердить возврат до: {formatTime(returnDeadline)}</p>}
       {status === 4 && requiresCondition && rental.vehicleReturned && <p className="muted">Автомобиль возвращён.</p>}
 
       {handoverExpired && handing && (
-        <p className="message" role="status">Срок передачи истёк. Арендатор может отменить аренду с полным возвратом оплаты и залога.</p>
+        <p className="message" role="status">Срок передачи истёк. Аренду можно отменить с полным возвратом оплаты и залога арендатору.</p>
       )}
       {overdue && <p className="message error" role="alert">Просрочка возврата</p>}
       {status === 2 && <p className="muted">При задержке больше суток удерживается 10% залога. Через 72 часа просрочки владелец может завершить аренду с удержанием 30% залога.</p>}
       {returning && requiresCondition && !isAgreed(returnReport) && (
         <p className="message" role="status">
-          {returnExpired ? 'Обычный срок истёк, но акт возврата не согласован.' : 'Пока акт возврата не согласован, аренду нельзя завершить.'} Если не удаётся договориться, откройте спор.
+          Пока акт возврата не согласован, аренду нельзя завершить. 24 часа на подтверждение отсчитываются после согласования. Если не удаётся договориться, откройте спор.
         </p>
       )}
 
@@ -124,7 +124,7 @@ export default function RentalCard({ rental, account, now, arbiter, hasResolver,
       <div className="card-actions">
         {awaitingCarReturn && owner && action('Подтвердить, что автомобиль возвращён', ({ escrow }) => escrow.markCarReturned(rental.id))}
         {renter && status === 1 && action('Отменить бронь', ({ escrow }) => escrow.cancelBooking(rental.id), true)}
-        {canClaimHandover && action('Вернуть деньги: передача просрочена', ({ escrow }) => escrow.claimHandoverTimeout(rental.id))}
+        {canClaimHandover && action(renter ? 'Вернуть деньги: передача просрочена' : 'Отменить аренду: передача просрочена', ({ escrow }) => escrow.claimHandoverTimeout(rental.id))}
         {owner && status === 1 && action('Отклонить бронь', ({ escrow }) => escrow.rejectBooking(rental.id), true)}
         {renter && status === 2 && action('Запросить возврат', ({ escrow }) => escrow.requestReturn(rental.id))}
         {canForceOverdue && action('Принудительно завершить просрочку', ({ escrow }) => escrow.forceOverdueReturn(rental.id), true)}

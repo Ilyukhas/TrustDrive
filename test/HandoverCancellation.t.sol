@@ -14,6 +14,10 @@ contract HandoverCancellationTest is Test {
     address stranger = makeAddr("stranger");
     address arbiter = makeAddr("arbiter");
 
+    function dispute() internal {
+        escrow.openDisputeWithDetails(0, DisputeResolver.Claim(unicode"Причина", "", 0, 0));
+    }
+
     function setUp() public {
         vm.warp(10 days);
         registry = new CarRegistry();
@@ -118,16 +122,21 @@ contract HandoverCancellationTest is Test {
         assertEq(renter.balance, 20 ether);
     }
 
-    function test_OnlyRenterCanClaimTimeout() public {
+    function test_StrangerCannotClaimTimeout() public {
         vm.warp(11 days);
-        vm.prank(owner);
-        vm.expectRevert();
-        escrow.claimHandoverTimeout(0);
         vm.prank(stranger);
         vm.expectRevert();
         escrow.claimHandoverTimeout(0);
         assertEq(escrow.balances(renter), 0);
         assertTrue(escrow.carBusy(0));
+    }
+
+    function test_OwnerCanFreeCarWhenRenterNeverConfirmsReceipt() public {
+        confirmHandover();
+        vm.warp(11 days);
+        vm.prank(owner);
+        escrow.claimHandoverTimeout(0);
+        checkRefund();
     }
 
     function test_CannotConfirmHandoverAtOrAfterDeadline() public {
@@ -194,7 +203,7 @@ contract HandoverCancellationTest is Test {
         confirmHandover();
         vm.prank(owner);
         vm.expectRevert();
-        escrow.openDispute(0);
+        dispute();
         vm.warp(11 days);
         vm.prank(renter);
         escrow.claimHandoverTimeout(0);

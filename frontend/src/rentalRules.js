@@ -10,19 +10,20 @@ export function rentalActions(rental, account, now) {
   const active = rental.status === 2
   const returning = rental.status === 3
   const handoverExpired = rental.handoverDeadline > 0n && now >= rental.handoverDeadline
-  const returnDeadline = timeoutDeadline(rental.returnRequestedAt)
-  const returnExpired = returning && now >= returnDeadline
   const dispute = rental.dispute
   const needsReport = rental.requiresCondition === true
   const handoverReady = !needsReport || isAgreed(rental.handoverReport)
   const returnReady = !needsReport || isAgreed(rental.returnReport)
+  const agreedAt = needsReport && returnReady ? rental.returnReport.confirmedAt : 0n
+  const returnDeadline = timeoutDeadline(agreedAt > rental.returnRequestedAt ? agreedAt : rental.returnRequestedAt)
+  const returnExpired = returning && now >= returnDeadline
   const party = owner || renter
   return {
     owner,
     renter,
     handoverExpired,
     returnDeadline,
-    canClaimHandover: renter && (booked || waiting) && handoverExpired,
+    canClaimHandover: ((renter && (booked || waiting)) || (owner && waiting)) && handoverExpired,
     canConfirmHandover: owner && booked && !handoverExpired && handoverReady,
     canConfirmReceipt: renter && waiting && !handoverExpired && handoverReady,
     canConfirmReturn: owner && returning && !returnExpired && returnReady,
@@ -41,8 +42,6 @@ export function rentalActions(rental, account, now) {
 export function canDecideDispute(rental, account, data, now) {
   const dispute = rental.dispute
   if (!dispute || dispute.resolved || sameAddress(rental.owner, account) || sameAddress(rental.renter, account)) return false
-  const legacy = !dispute.openedBy || /^0x0+$/i.test(dispute.openedBy)
-  if (legacy) return data.isArbiter === true
   return (data.isArbiter === true && (dispute.responded || now >= dispute.responseDeadline)) ||
     (data.isBackupArbiter === true && now >= dispute.responseDeadline + data.reviewPeriod)
 }

@@ -106,6 +106,11 @@ contract VehicleCondition {
         return report.ownerConfirmed && report.renterConfirmed;
     }
 
+    // Заполняется только при подтверждении второй стороной, до этого равно нулю.
+    function confirmedAt(uint256 id, Stage stage) external view returns (uint256) {
+        return reports[id][stage].confirmedAt;
+    }
+
     function getReport(uint256 id, Stage stage) external view returns (Report memory) {
         return reports[id][stage];
     }

@@ -51,7 +51,6 @@ contract RentalEscrow is IRentalEscrow {
     mapping(uint256 => uint256) public handoverDeadline;
     mapping(uint256 => uint256) public startedAt;
     mapping(uint256 => uint256) public expectedReturnAt;
-    mapping(uint256 => bool) private disputedBeforeHandover;
 
     event RentalBooked(uint256 indexed rentalId, uint256 indexed carId, address indexed renter);
     event BookingCancelled(uint256 indexed rentalId);
@@ -88,6 +87,13 @@ contract RentalEscrow is IRentalEscrow {
         require(daysCount > 0);
         require(msg.sender != car.owner);
         require(!carBusy[carId], unicode"Автомобиль уже занят");
+        if (address(disputeResolver) != address(0)) {
+            address arbiter = disputeResolver.arbiter();
+            require(
+                arbiter != msg.sender && arbiter != car.owner,
+                unicode"Арбитр не может участвовать в аренде"
+            );
+        }
         uint256 payment = car.pricePerDay * daysCount;
         require(msg.value == payment + car.depositAmount);
         rentalId = nextRentalId++;
@@ -138,7 +144,7 @@ contract RentalEscrow is IRentalEscrow {
             rental.status == Status.Booked || rental.status == Status.AwaitingReceipt,
             unicode"Передача уже состоялась или аренда завершена"
         );
-        require(msg.sender == rental.renter);
+        require(msg.sender == rental.renter || msg.sender == rental.owner);
         require(
             block.timestamp >= handoverDeadline[rentalId],
             unicode"Срок передачи автомобиля ещё не истёк"
@@ -201,6 +207,16 @@ contract RentalEscrow is IRentalEscrow {
         emit ReturnRequested(rentalId);
     }
 
+    // 24 часа отсчитываются от запроса возврата или от согласования акта, если оно было позже.
+    function returnDeadline(uint256 rentalId) public view returns (uint256) {
+        uint256 from = returnRequestedAt[rentalId];
+        if (address(vehicleCondition) != address(0)) {
+            uint256 agreedAt = vehicleCondition.confirmedAt(rentalId, VehicleCondition.Stage.Return);
+            if (agreedAt > from) from = agreedAt;
+        }
+        return from + RETURN_TIMEOUT;
+    }
+
     function confirmReturn(uint256 rentalId) external {
         Rental storage rental = rentals[rentalId];
         require(
@@ -211,7 +227,7 @@ contract RentalEscrow is IRentalEscrow {
         _checkReturnReport(rentalId);
         vehicleReturned[rentalId] = true;
         require(
-            block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT,
+            block.timestamp < returnDeadline(rentalId),
             unicode"Срок подтверждения возврата истёк"
         );
         _completeRental(rentalId, _latePenalty(rentalId, rental));
@@ -226,7 +242,7 @@ contract RentalEscrow is IRentalEscrow {
         require(msg.sender == rental.renter);
         _checkReturnReport(rentalId);
         require(
-            block.timestamp >= returnRequestedAt[rentalId] + RETURN_TIMEOUT,
+            block.timestamp >= returnDeadline(rentalId),
             unicode"С момента запроса возврата ещё не прошло 24 часа"
         );
         emit ReturnTimedOut(rentalId);
@@ -248,10 +264,6 @@ contract RentalEscrow is IRentalEscrow {
         uint256 penalty = _depositShare(rental.deposit, OVERDUE_FORCE_PENALTY_BPS);
         emit OverdueReturnForced(rentalId, penalty);
         _completeRental(rentalId, penalty);
-    }
-
-    function openDispute(uint256 rentalId) external {
-        _openDispute(rentalId);
     }
 
     function openDisputeWithDetails(uint256 rentalId, DisputeResolver.Claim calldata claim) external {
@@ -292,24 +304,11 @@ contract RentalEscrow is IRentalEscrow {
                     || vehicleCondition.isConfirmed(rentalId, VehicleCondition.Stage.Return))
         ) {
             require(
-                block.timestamp < returnRequestedAt[rentalId] + RETURN_TIMEOUT,
-                unicode"Срок открытия спора истёк"
+                block.timestamp < returnDeadline(rentalId), unicode"Срок открытия спора истёк"
             );
         }
-        disputedBeforeHandover[rentalId] = (status == Status.Booked || status == Status.AwaitingReceipt);
         rental.status = Status.Disputed;
         emit DisputeOpened(rentalId, msg.sender);
-    }
-
-    function resolveDispute(uint256 rentalId, uint256 renterBps) external override {
-        require(msg.sender == address(disputeResolver));
-        Rental storage rental = rentals[rentalId];
-        require(rental.status == Status.Disputed, unicode"Нет открытого спора");
-        require(renterBps <= 10000);
-        uint256 renterDeposit = (rental.deposit / 10000) * renterBps + (rental.deposit % 10000) * renterBps / 10000;
-        uint256 ownerDeposit = rental.deposit - renterDeposit;
-        uint256 paymentRefund = disputedBeforeHandover[rentalId] ? rental.payment : 0;
-        _settleDispute(rentalId, paymentRefund, ownerDeposit);
     }
 
     function getDisputeTerms(uint256 rentalId)
