@@ -12,7 +12,7 @@ const queues = [
   [4, 'Решённые'],
 ]
 
-export default function ArbiterPanel({ client, account, roles, legacy, now, version, canWrite, pending, send, onError, onShowDispute }) {
+export default function ArbiterPanel({ client, account, roles, now, version, canWrite, pending, send, onError, onShowDispute }) {
   const [queue, setQueue] = useState(roles.isArbiter ? 2 : 3)
   const [state, setState] = useState({ queue: 0, items: [], error: '' })
   const loaded = state.queue === queue
@@ -24,16 +24,6 @@ export default function ArbiterPanel({ client, account, roles, legacy, now, vers
       .catch(failure => { if (active) setState({ queue, items: [], error: errorMessage(failure) }) })
     return () => { active = false }
   }, [client, queue, version, now])
-
-  async function resolveLegacy(event, rentalId) {
-    event.preventDefault()
-    const value = new FormData(event.currentTarget).get('bps').trim()
-    if (!/^\d+$/.test(value) || BigInt(value) > 10000n) {
-      onError('Доля арендатора должна быть от 0 до 10000 bps.')
-      return
-    }
-    await send(({ disputeResolver }) => disputeResolver.resolveDispute(rentalId, BigInt(value)))
-  }
 
   return (
     <section>
@@ -75,22 +65,6 @@ export default function ArbiterPanel({ client, account, roles, legacy, now, vers
             )
           })}
         </div>
-      )}
-      {legacy.length > 0 && (
-        <>
-          <h3>Прежние споры без описания</h3>
-          <div className="catalog dispute-catalog">
-            {legacy.map(item => (
-              <article className="card" key={String(item.id)}>
-                <h3>Аренда #{String(item.id)}</h3>
-                <form className="inline-form" onSubmit={event => resolveLegacy(event, item.id)}>
-                  <label>Доля залога арендатору (10000 = 100%)<input name="bps" type="number" min="0" max="10000" step="1" defaultValue="10000" disabled={pending} /></label>
-                  <button disabled={!canWrite || !canDecideDispute(item, account, roles, now)}>Решить спор</button>
-                </form>
-              </article>
-            ))}
-          </div>
-        </>
       )}
     </section>
   )

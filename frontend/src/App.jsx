@@ -12,7 +12,6 @@ import ArbiterPanel from './ArbiterPanel'
 import DisputeCardDialog from './DisputeCardDialog'
 import PhotoPicker from './PhotoPicker'
 import { usePhotos } from './usePhotos'
-import { isZeroAddress } from './format'
 
 const config = {
   rpcUrl: import.meta.env.VITE_RPC_URL || 'http://127.0.0.1:8545',
@@ -99,7 +98,6 @@ function App() {
   const found = filterCars(cars, filters)
   const myData = result?.account === account ? result.data : null
   const rentals = myData?.rentals ?? []
-  const disputes = myData?.disputes ?? []
   const balance = myData?.balance ?? 0n
   const chainNow = now || myData?.chainTimestamp || 0n
   const reviewPeriod = myData?.reviewPeriod ?? 0n
@@ -373,7 +371,6 @@ function App() {
           {showArbiter && (
               <div hidden={page !== 'arbiter'}>
                 <ArbiterPanel key={account} client={client} account={account} roles={{ isArbiter, isBackupArbiter, reviewPeriod }}
-                              legacy={disputes.filter(item => item.dispute && isZeroAddress(item.dispute.openedBy))}
                               now={chainNow} version={version} canWrite={canWrite} pending={pending} send={send}
                               onError={showError} onShowDispute={setDisputeCardId} />
               </div>
