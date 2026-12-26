@@ -129,15 +129,6 @@ contract DisputeResolverTest is Test {
         );
     }
 
-    function test_CannotUseLegacyDecisionForDetailedDispute() public {
-        openClaim(renter);
-        vm.prank(arbiter);
-        vm.expectRevert();
-        resolver.resolveDispute(0, 10000);
-        assertTrue(escrow.carBusy(0));
-        assertEq(escrow.balances(renter), 0);
-    }
-
     function test_OnlyArbiterCanDecideAndOnlyResolverCanPay() public {
         openClaim(renter);
         respond(owner);
@@ -345,14 +336,20 @@ contract DisputeResolverTest is Test {
         assertEq(resolver.backupArbiter(), backup);
     }
 
-    function test_BackupCannotUseLegacyDecision() public {
-        address backup = makeAddr("backup");
-        resolver.setBackupArbiter(backup);
-        openClaim(renter);
-        vm.warp(resolver.getDispute(0).responseDeadline + resolver.REVIEW_PERIOD());
-        vm.prank(backup);
-        vm.expectRevert();
-        resolver.resolveDispute(0, 10000);
-        assertFalse(resolver.getDispute(0).resolved);
+    function test_ArbiterCannotBookAsRenter() public {
+        vm.prank(owner);
+        registry.listCar("Lada", 1 ether, 3 ether);
+        vm.deal(arbiter, 4 ether);
+        vm.prank(arbiter);
+        vm.expectRevert(unicode"Арбитр не может участвовать в аренде");
+        escrow.bookCar{value: 4 ether}(1, 1);
+    }
+
+    function test_ArbiterCarCannotBeBooked() public {
+        vm.prank(arbiter);
+        registry.listCar("Lada", 1 ether, 3 ether);
+        vm.prank(renter);
+        vm.expectRevert(unicode"Арбитр не может участвовать в аренде");
+        escrow.bookCar{value: 4 ether}(1, 1);
     }
 }

@@ -38,6 +38,10 @@ contract RentalEscrowTest is Test {
     address renter = makeAddr("renter");
     address stranger = makeAddr("stranger");
 
+    function dispute() internal {
+        escrow.openDisputeWithDetails(0, DisputeResolver.Claim(unicode"Причина", "", 0, 0));
+    }
+
     function setUp() public {
         registry = new CarRegistry();
         escrow = new RentalEscrow(registry);
@@ -156,17 +160,17 @@ contract RentalEscrowTest is Test {
         escrow.confirmHandover(0);
         vm.prank(renter);
         vm.expectRevert();
-        escrow.openDispute(0);
+        dispute();
         vm.prank(renter);
         escrow.confirmReceipt(0);
         vm.prank(renter);
-        escrow.openDispute(0);
+        dispute();
     }
 
     function test_DisputeLocksRentalUntilArbiterResolves() public {
         requestCarReturn();
         vm.prank(owner);
-        escrow.openDispute(0);
+        dispute();
         assertTrue(escrow.carBusy(0));
         vm.prank(owner);
         vm.expectRevert(unicode"Действие недоступно в текущем статусе аренды");
@@ -178,10 +182,10 @@ contract RentalEscrowTest is Test {
 
         vm.startPrank(arbiter);
         vm.expectRevert();
-        resolver.resolveDispute(0, 10001);
-        resolver.resolveDispute(0, 2500);
+        resolver.resolveDisputeWithAmounts(0, 0, 3 ether + 1, unicode"Решение");
+        resolver.resolveDisputeWithAmounts(0, 0, 2.25 ether, unicode"Решение");
         vm.expectRevert(unicode"Нет открытого спора");
-        resolver.resolveDispute(0, 2500);
+        resolver.resolveDisputeWithAmounts(0, 0, 2.25 ether, unicode"Решение");
         vm.stopPrank();
         assertEq(escrow.balances(owner), 4.25 ether);
         assertEq(escrow.balances(renter), 0.75 ether);
@@ -194,15 +198,15 @@ contract RentalEscrowTest is Test {
         requestCarReturn();
         vm.prank(stranger);
         vm.expectRevert();
-        escrow.openDispute(0);
+        dispute();
         vm.prank(renter);
-        escrow.openDispute(0);
+        dispute();
         vm.prank(owner);
         vm.expectRevert();
-        resolver.resolveDispute(0, 0);
+        resolver.resolveDisputeWithAmounts(0, 0, 0, unicode"Решение");
         vm.prank(renter);
         vm.expectRevert();
-        escrow.resolveDispute(0, 10000);
+        escrow.settleDispute(0, 0, 0);
         vm.expectRevert();
         escrow.setDisputeResolver(resolver);
         vm.prank(stranger);
@@ -214,10 +218,10 @@ contract RentalEscrowTest is Test {
         book();
         vm.prank(renter);
         vm.expectRevert();
-        escrow.openDispute(0);
+        dispute();
         vm.prank(owner);
         vm.expectRevert();
-        escrow.openDispute(0);
+        dispute();
         assertEq(escrow.balances(renter), 0);
     }
 
@@ -228,9 +232,10 @@ contract RentalEscrowTest is Test {
         vm.prank(renter);
         escrow.confirmReceipt(0);
         vm.prank(owner);
-        escrow.openDispute(0);
+        dispute();
+        vm.warp(block.timestamp + 1 days);
         vm.prank(arbiter);
-        resolver.resolveDispute(0, 10000);
+        resolver.resolveDisputeWithAmounts(0, 0, 0, unicode"Решение");
         assertEq(escrow.balances(renter), 3 ether);
         assertEq(escrow.balances(owner), 2 ether);
     }
@@ -240,7 +245,7 @@ contract RentalEscrowTest is Test {
         vm.warp(block.timestamp + 1 days);
         vm.prank(owner);
         vm.expectRevert(unicode"Срок открытия спора истёк");
-        escrow.openDispute(0);
+        dispute();
     }
 
     function test_FullCycle() public {

@@ -1,7 +1,6 @@
 pragma solidity ^0.8.20;
 
 interface IRentalEscrow {
-    function resolveDispute(uint256 rentalId, uint256 renterBps) external;
     function settleDispute(uint256 rentalId, uint256 paymentRefund, uint256 ownerCompensation) external;
     function getDisputeTerms(uint256 rentalId)
         external
@@ -112,12 +111,6 @@ contract DisputeResolver {
         require(backup_ != arbiter && backup_ != address(escrow));
         backupArbiter = backup_;
         emit BackupArbiterSet(backup_);
-    }
-
-    function resolveDispute(uint256 rentalId, uint256 renterBps) external {
-        require(msg.sender == arbiter);
-        require(disputes[rentalId].openedBy == address(0));
-        escrow.resolveDispute(rentalId, renterBps);
     }
 
     function registerDispute(uint256 rentalId, address openedBy, Claim calldata claim) external {

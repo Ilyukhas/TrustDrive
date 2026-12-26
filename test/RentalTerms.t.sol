@@ -11,6 +11,10 @@ contract RentalTermsTest is Test {
     address renter = makeAddr("renter");
     address arbiter = makeAddr("arbiter");
 
+    function dispute() internal {
+        escrow.openDisputeWithDetails(0, DisputeResolver.Claim(unicode"Причина", "", 0, 0));
+    }
+
     function setUp() public {
         vm.warp(10 days);
         CarRegistry registry = new CarRegistry();
@@ -120,7 +124,7 @@ contract RentalTermsTest is Test {
     function test_DisputeBlocksForcedCompletion() public {
         receiveCar();
         vm.prank(renter);
-        escrow.openDispute(0);
+        dispute();
         vm.warp(16 days);
         vm.prank(owner);
         vm.expectRevert();

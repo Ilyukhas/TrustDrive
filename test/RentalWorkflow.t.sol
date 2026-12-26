@@ -18,6 +18,10 @@ contract RentalWorkflowTest is Test {
     address arbiter = makeAddr("arbiter");
     address stranger = makeAddr("stranger");
 
+    function dispute() internal {
+        escrow.openDisputeWithDetails(0, DisputeResolver.Claim(unicode"Причина", "", 0, 0));
+    }
+
     function setUp() public {
         vm.warp(10 days);
         registry = new CarRegistry();
@@ -139,7 +143,7 @@ contract RentalWorkflowTest is Test {
         vm.warp(11 days);
         vm.prank(owner);
         vm.expectRevert();
-        escrow.openDispute(0);
+        dispute();
         vm.prank(renter);
         escrow.claimReturnTimeout(0);
         assertFalse(escrow.carBusy(0));
@@ -370,5 +374,32 @@ contract RentalWorkflowTest is Test {
         escrow.setVehicleCondition(condition);
         vm.expectRevert();
         new VehicleCondition(IConditionEscrow(address(0)));
+    }
+
+    function test_LateReportAgreementKeepsOwnerDisputeWindow() public {
+        start();
+        requestReturn();
+        record(VehicleCondition.Stage.Return, owner, 10100);
+        vm.warp(block.timestamp + 2 days);
+        vm.prank(renter);
+        condition.confirmCondition(0, VehicleCondition.Stage.Return);
+        vm.prank(renter);
+        vm.expectRevert();
+        escrow.claimReturnTimeout(0);
+        assertEq(escrow.returnDeadline(0), block.timestamp + 1 days);
+        vm.prank(owner);
+        escrow.openDisputeWithDetails(0, DisputeResolver.Claim(unicode"Повреждения", "", 0, 1 ether));
+    }
+
+    function test_LateReportAgreementLetsOwnerConfirmReturn() public {
+        start();
+        requestReturn();
+        record(VehicleCondition.Stage.Return, renter, 10100);
+        vm.warp(block.timestamp + 2 days);
+        vm.prank(owner);
+        condition.confirmCondition(0, VehicleCondition.Stage.Return);
+        vm.prank(owner);
+        escrow.confirmReturn(0);
+        assertFalse(escrow.carBusy(0));
     }
 }
